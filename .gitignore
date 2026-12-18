@@ -1,0 +1,6 @@
+.env
+data/
+*.csv
+*.dump
+__pycache__/
+.venv/

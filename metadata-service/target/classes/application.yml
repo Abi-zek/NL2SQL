@@ -1,0 +1,26 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: metadata-service
+  datasource:
+    url: ${METADATA_DB_URL:jdbc:postgresql://localhost:5432/bankcorp}
+    username: ${METADATA_DB_USERNAME:postgres}
+    password: ${METADATA_DB_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+
+nl2sql:
+  neo4j:
+    uri: ${NEO4J_URI:bolt://localhost:7687}
+    username: ${NEO4J_USERNAME:neo4j}
+    password: ${NEO4J_PASSWORD:}
+  embedding:
+    url: ${EMBEDDING_SERVICE_URL:http://localhost:8001}
+  target-db:
+    type: ${TARGET_DB_TYPE:postgresql}
+    url: ${TARGET_DB_URL:jdbc:postgresql://localhost:5432/bankcorp}
+    username: ${TARGET_DB_USERNAME:postgres}
+    password: ${TARGET_DB_PASSWORD:}
+    catalog: ${TARGET_DB_CATALOG:}
+    schema-pattern: ${TARGET_DB_SCHEMA_PATTERN:public}
