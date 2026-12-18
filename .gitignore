@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Testing & tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local artifacts / model weights / caches / local data drops
+.models/
+data/tables/*
+!data/tables/.gitkeep
+*.gguf
+*.bin
+*.safetensors
+.DS_Store
+Thumbs.db
