@@ -11,6 +11,7 @@ import com.nl2sql.metadata.catalog.model.IngestionHistoryRecord;
 import com.nl2sql.metadata.catalog.model.SchemaDriftReport;
 import com.nl2sql.metadata.catalog.service.SchemaDriftDetector.ExistingColumnState;
 import com.nl2sql.metadata.catalog.service.SchemaDriftDetector.ExistingTableState;
+import com.nl2sql.metadata.config.InternalTableFilter;
 import com.nl2sql.metadata.model.ColumnMetadata;
 import com.nl2sql.metadata.model.DatabaseMetadata;
 import com.nl2sql.metadata.model.ForeignKeyMetadata;
@@ -424,8 +425,9 @@ public class CatalogRepository {
     }
 
     public List<CatalogTableInfo> findTables(String schemaFilter) {
+        List<CatalogTableInfo> rows;
         if (schemaFilter != null && !schemaFilter.isBlank()) {
-            return jdbcTemplate.query(
+            rows = jdbcTemplate.query(
                     """
                     SELECT t.id, s.schema_name, t.table_name, t.table_type, t.remarks
                     FROM catalog_tables t
@@ -442,26 +444,33 @@ public class CatalogRepository {
                     ),
                     schemaFilter
             );
+        } else {
+            rows = jdbcTemplate.query(
+                    """
+                    SELECT t.id, s.schema_name, t.table_name, t.table_type, t.remarks
+                    FROM catalog_tables t
+                    JOIN catalog_schemas s ON s.id = t.schema_id
+                    WHERE t.is_active = TRUE AND s.is_active = TRUE
+                    ORDER BY s.schema_name, t.table_name
+                    """,
+                    (rs, rowNum) -> new CatalogTableInfo(
+                            rs.getLong("id"),
+                            rs.getString("schema_name"),
+                            rs.getString("table_name"),
+                            rs.getString("table_type"),
+                            rs.getString("remarks")
+                    )
+            );
         }
-        return jdbcTemplate.query(
-                """
-                SELECT t.id, s.schema_name, t.table_name, t.table_type, t.remarks
-                FROM catalog_tables t
-                JOIN catalog_schemas s ON s.id = t.schema_id
-                WHERE t.is_active = TRUE AND s.is_active = TRUE
-                ORDER BY s.schema_name, t.table_name
-                """,
-                (rs, rowNum) -> new CatalogTableInfo(
-                        rs.getLong("id"),
-                        rs.getString("schema_name"),
-                        rs.getString("table_name"),
-                        rs.getString("table_type"),
-                        rs.getString("remarks")
-                )
-        );
+        return rows.stream()
+                .filter(t -> !InternalTableFilter.isInternalAppTable(t.tableName()))
+                .toList();
     }
 
     public List<CatalogColumnInfo> findColumnsByTable(String tableName) {
+        if (InternalTableFilter.isInternalAppTable(tableName)) {
+            return List.of();
+        }
         return jdbcTemplate.query(
                 """
                 SELECT c.id, c.column_name, c.data_type, c.type_name, c.column_size, c.decimal_digits, c.nullable, c.default_value, c.ordinal_position
@@ -486,6 +495,9 @@ public class CatalogRepository {
     }
 
     public List<CatalogConstraintInfo> findConstraintsByTable(String tableName) {
+        if (InternalTableFilter.isInternalAppTable(tableName)) {
+            return List.of();
+        }
         return jdbcTemplate.query(
                 """
                 SELECT cc.id, cc.constraint_name, cc.constraint_type, cc.columns_json::text
@@ -505,6 +517,9 @@ public class CatalogRepository {
     }
 
     public List<CatalogRelationshipInfo> findRelationshipsByTable(String tableName) {
+        if (InternalTableFilter.isInternalAppTable(tableName)) {
+            return List.of();
+        }
         return jdbcTemplate.query(
                 """
                 SELECT r.id, r.constraint_name,
@@ -533,7 +548,10 @@ public class CatalogRepository {
                 ),
                 tableName,
                 tableName
-        );
+        ).stream()
+                .filter(r -> !InternalTableFilter.isInternalAppTable(r.sourceTable())
+                        && !InternalTableFilter.isInternalAppTable(r.targetTable()))
+                .toList();
     }
 
     private void insertConstraint(Long tableId, String constraintName, String constraintType, List<String> columns) {

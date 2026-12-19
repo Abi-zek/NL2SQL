@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.extraction;
 
+import com.nl2sql.metadata.config.InternalTableFilter;
 import com.nl2sql.metadata.config.TargetDbProperties;
 import com.nl2sql.metadata.connection.DatabaseAdapter;
 import com.nl2sql.metadata.connection.DatabaseAdapterRegistry;
@@ -106,6 +107,9 @@ public class JdbcMetadataExtractor {
                     continue;
                 }
                 String tableName = rs.getString("TABLE_NAME");
+                if (InternalTableFilter.isInternalAppTable(tableName)) {
+                    continue;
+                }
                 String tableType = rs.getString("TABLE_TYPE");
                 String remarks = rs.getString("REMARKS");
 

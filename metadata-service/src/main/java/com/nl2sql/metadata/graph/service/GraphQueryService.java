@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.graph.service;
 
+import com.nl2sql.metadata.config.InternalTableFilter;
 import com.nl2sql.metadata.graph.model.GraphJoinPath;
 import com.nl2sql.metadata.graph.model.GraphMetricDetail;
 import com.nl2sql.metadata.graph.model.GraphRelationshipEdge;
@@ -61,10 +62,14 @@ public class GraphQueryService {
             List<GraphTableNode> list = new ArrayList<>();
             while (res.hasNext()) {
                 var r = res.next();
+                String tname = r.get("name").asString("");
+                if (InternalTableFilter.isInternalAppTable(tname)) {
+                    continue;
+                }
                 list.add(new GraphTableNode(
                         r.get("id").asLong(),
                         r.get("schema").asString(""),
-                        r.get("name").asString(""),
+                        tname,
                         r.get("type").asString(""),
                         r.get("bname").asString(""),
                         r.get("domain").asString("")
@@ -133,7 +138,7 @@ public class GraphQueryService {
             while (res.hasNext()) {
                 paths.add(toJoinPath(res.next().get("p").asPath()));
             }
-            return paths;
+            return deduplicateJoinPaths(paths);
         }
     }
 
@@ -159,7 +164,7 @@ public class GraphQueryService {
                 }
             }
         }
-        return allPaths;
+        return deduplicateJoinPaths(allPaths);
     }
 
     public GraphMetricDetail getMetricDetail(Long metricId) {
@@ -200,17 +205,31 @@ public class GraphQueryService {
     private GraphJoinPath toJoinPath(Path path) {
         List<Long> tableIds = new ArrayList<>();
         List<String> tableNames = new ArrayList<>();
+        Map<String, Long> nodeIdByElement = new LinkedHashMap<>();
+        Map<String, String> nodeNameByElement = new LinkedHashMap<>();
         path.nodes().forEach(n -> {
-            tableIds.add(n.get("catalogTableId").asLong());
-            tableNames.add(n.get("tableName").asString(""));
+            long cid = n.get("catalogTableId").asLong();
+            String tname = n.get("tableName").asString("");
+            tableIds.add(cid);
+            tableNames.add(tname);
+            nodeIdByElement.put(n.elementId(), cid);
+            nodeNameByElement.put(n.elementId(), tname);
         });
 
         List<GraphRelationshipEdge> edges = new ArrayList<>();
         for (Relationship rel : path.relationships()) {
+            String startEl = rel.startNodeElementId();
+            String endEl = rel.endNodeElementId();
+            String name = !rel.get("constraintName").isNull()
+                    ? rel.get("constraintName").asString("")
+                    : (!rel.get("joinName").isNull() ? rel.get("joinName").asString("") : "");
             edges.add(new GraphRelationshipEdge(
                     rel.type(),
-                    null, null, null, null,
-                    rel.get("constraintName").asString(rel.get("joinName").asString("")),
+                    nodeIdByElement.get(startEl),
+                    nodeNameByElement.get(startEl),
+                    nodeIdByElement.get(endEl),
+                    nodeNameByElement.get(endEl),
+                    name,
                     rel.get("joinType").asString("INNER"),
                     rel.get("origin").asString(""),
                     rel.get("approvalStatus").asString(""),
@@ -221,5 +240,53 @@ public class GraphQueryService {
             ));
         }
         return new GraphJoinPath(path.length(), tableIds, tableNames, edges);
+    }
+
+    public static List<GraphJoinPath> deduplicateJoinPaths(List<GraphJoinPath> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return List.of();
+        }
+        Map<String, GraphJoinPath> bestBySignature = new LinkedHashMap<>();
+        for (GraphJoinPath path : paths) {
+            String sig = canonicalPathSignature(path);
+            GraphJoinPath existing = bestBySignature.get(sig);
+            if (existing == null || approvedEdgeScore(path) > approvedEdgeScore(existing)) {
+                bestBySignature.put(sig, path);
+            }
+        }
+        return new ArrayList<>(bestBySignature.values());
+    }
+
+    private static int approvedEdgeScore(GraphJoinPath path) {
+        int score = 0;
+        for (GraphRelationshipEdge e : path.edges()) {
+            if ("APPROVED_JOIN".equalsIgnoreCase(e.relationshipType())
+                    || "APPROVED_JOIN".equalsIgnoreCase(e.origin())) {
+                score++;
+            }
+        }
+        return score;
+    }
+
+    private static String canonicalPathSignature(GraphJoinPath path) {
+        List<String> edgeSigs = new ArrayList<>();
+        for (int i = 0; i < path.edges().size(); i++) {
+            GraphRelationshipEdge e = path.edges().get(i);
+            String t1 = e.sourceTableName() != null ? e.sourceTableName().toLowerCase()
+                    : (i < path.tableNames().size() ? path.tableNames().get(i).toLowerCase() : "");
+            String t2 = e.targetTableName() != null ? e.targetTableName().toLowerCase()
+                    : (i + 1 < path.tableNames().size() ? path.tableNames().get(i + 1).toLowerCase() : "");
+            List<String> pairs = new ArrayList<>();
+            int n = Math.min(e.sourceColumnNames().size(), e.targetColumnNames().size());
+            for (int j = 0; j < n; j++) {
+                String a = t1 + "." + e.sourceColumnNames().get(j).toLowerCase();
+                String b = t2 + "." + e.targetColumnNames().get(j).toLowerCase();
+                pairs.add(a.compareTo(b) <= 0 ? (a + "=" + b) : (b + "=" + a));
+            }
+            pairs.sort(String::compareTo);
+            edgeSigs.add(String.join("&", pairs));
+        }
+        edgeSigs.sort(String::compareTo);
+        return String.join("|", edgeSigs);
     }
 }

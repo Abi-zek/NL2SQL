@@ -2,5 +2,10 @@
 data/
 *.csv
 *.dump
+*.log
 __pycache__/
 .venv/
+metadata-service/target/
+target/
+github_files.txt
+github_structure.txt

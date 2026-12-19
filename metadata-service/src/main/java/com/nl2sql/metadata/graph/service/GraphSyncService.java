@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.graph.service;
 
+import com.nl2sql.metadata.config.InternalTableFilter;
 import com.nl2sql.metadata.graph.model.GraphSyncResult;
 import com.nl2sql.metadata.graph.persistence.Neo4jSchemaInitializer;
 import org.neo4j.driver.Driver;
@@ -93,6 +94,10 @@ public class GraphSyncService {
                     """);
             List<Long> activeTableIds = new ArrayList<>();
             for (var t : tables) {
+                String tblName = str(t.get("table_name"));
+                if (InternalTableFilter.isInternalAppTable(tblName)) {
+                    continue;
+                }
                 long tid = ((Number) t.get("id")).longValue();
                 activeTableIds.add(tid);
                 session.run("""
@@ -109,7 +114,7 @@ public class GraphSyncService {
                         "id", tid,
                         "schemaId", ((Number) t.get("schema_id")).longValue(),
                         "schemaName", str(t.get("schema_name")),
-                        "tableName", str(t.get("table_name")),
+                        "tableName", tblName,
                         "tableType", str(t.get("table_type")),
                         "remarks", str(t.get("remarks")),
                         "businessName", str(t.get("business_name")),
@@ -118,11 +123,15 @@ public class GraphSyncService {
                         "syncTs", syncTs
                 )).consume();
             }
-            nodesSynced.put("Table", tables.size());
+            if (!activeTableIds.isEmpty()) {
+                session.run("MATCH (t:Table) WHERE NOT t.catalogTableId IN $activeIds DETACH DELETE t",
+                        Map.of("activeIds", activeTableIds)).consume();
+            }
+            nodesSynced.put("Table", activeTableIds.size());
 
             // 4. Columns (enriched with APPROVED semantic_column_metadata)
             var columns = jdbcTemplate.queryForList("""
-                    SELECT cc.id, cc.table_id, cc.column_name, cc.type_name, cc.nullable, cc.ordinal_position,
+                    SELECT cc.id, cc.table_id, ct.table_name, cc.column_name, cc.type_name, cc.nullable, cc.ordinal_position,
                            scm.id AS semantic_col_id, scm.business_name, scm.semantic_role
                     FROM catalog_columns cc
                     JOIN catalog_tables ct ON ct.id = cc.table_id
@@ -130,7 +139,12 @@ public class GraphSyncService {
                     WHERE cc.is_active = TRUE AND ct.is_active = TRUE
                     """);
             int dimCount = 0;
+            int colCount = 0;
             for (var c : columns) {
+                if (InternalTableFilter.isInternalAppTable(str(c.get("table_name")))) {
+                    continue;
+                }
+                colCount++;
                 long cid = ((Number) c.get("id")).longValue();
                 session.run("""
                         MERGE (c:Column {catalogColumnId: $id})
@@ -166,7 +180,7 @@ public class GraphSyncService {
                     dimCount++;
                 }
             }
-            nodesSynced.put("Column", columns.size());
+            nodesSynced.put("Column", colCount);
             nodesSynced.put("Dimension", dimCount);
 
             // 5. Remove stale REFERENCES and APPROVED_JOIN edges before re-merging active ones
@@ -234,9 +248,15 @@ public class GraphSyncService {
                     FROM semantic_approved_joins
                     WHERE approval_status = 'APPROVED'
                     """);
+            Map<Long, String> colNameById = new LinkedHashMap<>();
+            for (var c : columns) {
+                colNameById.put(((Number) c.get("id")).longValue(), str(c.get("column_name")));
+            }
             for (var j : joins) {
                 List<Long> srcColIds = toLongList(j.get("source_column_ids"));
                 List<Long> tgtColIds = toLongList(j.get("target_column_ids"));
+                List<String> srcColNames = srcColIds.stream().map(id -> colNameById.getOrDefault(id, "")).toList();
+                List<String> tgtColNames = tgtColIds.stream().map(id -> colNameById.getOrDefault(id, "")).toList();
                 session.run("""
                         MATCH (st:Table {catalogTableId: $srcId}), (tt:Table {catalogTableId: $tgtId})
                         CREATE (st)-[r:APPROVED_JOIN {
@@ -244,24 +264,28 @@ public class GraphSyncService {
                             joinName: $joinName,
                             joinType: $joinType,
                             sourceColumnIds: $srcColIds,
+                            sourceColumnNames: $srcColNames,
                             targetColumnIds: $tgtColIds,
+                            targetColumnNames: $tgtColNames,
                             businessPurpose: $purpose,
                             origin: 'APPROVED_JOIN',
                             approvalStatus: 'APPROVED',
                             version: $version,
                             lastSynchronizedAt: $syncTs
                         }]->(tt)
-                        """, Map.of(
-                        "srcId", ((Number) j.get("source_table_id")).longValue(),
-                        "tgtId", ((Number) j.get("target_table_id")).longValue(),
-                        "joinId", ((Number) j.get("id")).longValue(),
-                        "joinName", str(j.get("join_name")),
-                        "joinType", str(j.get("join_type")),
-                        "srcColIds", srcColIds,
-                        "tgtColIds", tgtColIds,
-                        "purpose", str(j.get("business_purpose")),
-                        "version", ((Number) j.get("version")).intValue(),
-                        "syncTs", syncTs
+                        """, Map.ofEntries(
+                        Map.entry("srcId", ((Number) j.get("source_table_id")).longValue()),
+                        Map.entry("tgtId", ((Number) j.get("target_table_id")).longValue()),
+                        Map.entry("joinId", ((Number) j.get("id")).longValue()),
+                        Map.entry("joinName", str(j.get("join_name"))),
+                        Map.entry("joinType", str(j.get("join_type"))),
+                        Map.entry("srcColIds", srcColIds),
+                        Map.entry("srcColNames", srcColNames),
+                        Map.entry("tgtColIds", tgtColIds),
+                        Map.entry("tgtColNames", tgtColNames),
+                        Map.entry("purpose", str(j.get("business_purpose"))),
+                        Map.entry("version", ((Number) j.get("version")).intValue()),
+                        Map.entry("syncTs", syncTs)
                 )).consume();
             }
             relsSynced.put("APPROVED_JOIN", joins.size());
