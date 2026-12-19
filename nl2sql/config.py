@@ -151,6 +151,20 @@ class NL2SQLSettings(BaseSettings):
     ambiguity_confidence_threshold: float = Field(default=0.65, ge=0.0, le=1.0)
     default_dialect: Dialect = Dialect.POSTGRESQL
 
+    # Enterprise service integration & execution controls (env-only secrets)
+    environment: str = "development"
+    require_persistence: bool = False
+    app_db_dsn: str = ""
+    jwt_secret: str = ""
+    metadata_service_url: str = "http://localhost:8080"
+    metadata_service_token: str = ""
+    approval_signing_secret: str = ""
+    approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    max_execution_rows: int = Field(default=1000, ge=1, le=50000)
+    max_execution_joins: int = Field(default=6, ge=0, le=20)
+    max_execution_subquery_depth: int = Field(default=3, ge=1, le=10)
+    execution_timeout_ms: int = Field(default=15000, ge=1000, le=120000)
+
     def active_profile(self) -> ModelProfile:
         """Return the active ModelProfile metadata."""
         return MODEL_PROFILES[self.model_profile]

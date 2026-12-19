@@ -150,6 +150,10 @@ class JoinPath(BaseModel):
     to_table: str
     join_conditions: list[str]
     verified_by_metadata: bool = True
+    origin: str = "PHYSICAL_FK"
+    join_type: str = "INNER"
+    join_name: str = ""
+    approval_status: str = ""
 
 
 class KnowledgeGraphContext(BaseModel):

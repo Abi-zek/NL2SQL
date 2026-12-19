@@ -25,6 +25,13 @@ htmlcov/
 .models/
 data/tables/*
 !data/tables/.gitkeep
+frontend/node_modules/
+frontend/dist/
+backups/
+*.dump
+*.log
+original_files.txt
+original_structure.txt
 *.gguf
 *.bin
 *.safetensors

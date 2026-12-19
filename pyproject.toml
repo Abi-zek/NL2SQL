@@ -17,6 +17,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+backend = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pyjwt>=2.9.0",
+]
 local-embeddings = [
     "huggingface_hub>=0.25.0",
     "sentence-transformers>=3.0.0",
