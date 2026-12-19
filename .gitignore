@@ -21,7 +21,7 @@ htmlcov/
 .env.*
 !.env.example
 
-# Local artifacts / model weights / caches / local data drops
+# Local artifacts / model weights / caches
 .models/
 data/tables/*
 !data/tables/.gitkeep
@@ -30,10 +30,17 @@ frontend/dist/
 backups/
 *.dump
 *.log
+*.csv
 original_files.txt
 original_structure.txt
+github_files.txt
+github_structure.txt
 *.gguf
 *.bin
 *.safetensors
 .DS_Store
 Thumbs.db
+
+# Java / Maven
+target/
+metadata-service/target/
