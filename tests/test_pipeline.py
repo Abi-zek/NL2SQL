@@ -4,7 +4,13 @@ import json
 import httpx
 
 from nl2sql.config import ModelProfileName, NL2SQLSettings
-from nl2sql.contracts.pipeline import ClarificationAnswer, NL2SQLRequest, PipelineStatus
+from nl2sql.contracts.pipeline import (
+    AmbiguityType,
+    ClarificationAnswer,
+    ClarificationQuestion,
+    NL2SQLRequest,
+    PipelineStatus,
+)
 from nl2sql.pipeline.generator import NL2SQLPipeline
 from nl2sql.providers.mock import HashEmbeddingProvider, MockLLMProvider
 from nl2sql.providers.openai_compatible import OpenAICompatibleLLMProvider
@@ -194,9 +200,82 @@ def test_pipeline_clarification_flow_and_openai_compatible_transport() -> None:
                     free_text="Bookings means net_sales_amount",
                 )
             ],
+            clarification_questions=first.clarification_questions,
         )
     )
     assert second.status == PipelineStatus.SQL_READY
     assert second.trace is not None
     assert second.trace.model_profile == "gemma-3-4b-it"
     assert second.trace.prompt_tokens == 120
+
+
+def test_pipeline_rejects_invalid_empty_clarification_and_preserves_constraints_on_correction() -> None:
+    bad_pipeline = NL2SQLPipeline(llm_provider=MockLLMProvider(responses=[]), retriever=_make_retriever())
+    bad_resp = bad_pipeline.run(
+        NL2SQLRequest(
+            question="Show total bookings",
+            catalog=make_sample_catalog(),
+            linking_result=make_sample_linking_result(),
+            clarifications=[ClarificationAnswer(question_id="clarify_unresolved_0", free_text="   ")],
+            clarification_questions=[
+                ClarificationQuestion(
+                    question_id="clarify_unresolved_0",
+                    issue_id="issue_unresolved_bookings",
+                    term="bookings",
+                    ambiguity_type=AmbiguityType.UNRESOLVED_ENTITY,
+                    prompt="What does 'bookings' refer to?",
+                )
+            ],
+        )
+    )
+    assert bad_resp.status == PipelineStatus.FAILED
+    assert "must not be empty" in (bad_resp.error_message or "")
+
+    hallucinated_payload = json.dumps(
+        {
+            "sql": "SELECT g.region_name, SUM(s.bad_col) AS total FROM public.fact_sales s JOIN public.dim_geography g ON s.region_id = g.region_id GROUP BY g.region_name ORDER BY total DESC LIMIT 5",
+            "parameters": [],
+            "referenced_tables": ["public.fact_sales", "public.dim_geography"],
+            "referenced_columns": ["public.dim_geography.region_name", "public.fact_sales.bad_col"],
+            "explanation": {"summary": "Invalid column."},
+        }
+    )
+    repaired_payload = json.dumps(
+        {
+            "sql": "SELECT g.region_name, SUM(s.net_sales_amount) AS total FROM public.fact_sales s JOIN public.dim_geography g ON s.region_id = g.region_id GROUP BY g.region_name ORDER BY total DESC LIMIT 5",
+            "parameters": [],
+            "referenced_tables": ["public.fact_sales", "public.dim_geography"],
+            "referenced_columns": ["public.dim_geography.region_name", "public.fact_sales.net_sales_amount"],
+            "explanation": {"summary": "Top 5 regions by net sales."},
+        }
+    )
+    llm = MockLLMProvider(responses=[hallucinated_payload, repaired_payload])
+    pipeline = NL2SQLPipeline(
+        llm_provider=llm,
+        retriever=_make_retriever(),
+        settings=NL2SQLSettings(max_correction_retries=2),
+    )
+    clar_linking = make_sample_linking_result().model_copy(update={"unresolved_terms": ["bookings"]})
+    resp = pipeline.run(
+        NL2SQLRequest(
+            question="Top 5 regions by bookings",
+            catalog=make_sample_catalog(),
+            linking_result=clar_linking,
+            clarifications=[ClarificationAnswer(question_id="clarify_unresolved_0", free_text="net_sales_amount")],
+            clarification_questions=[
+                ClarificationQuestion(
+                    question_id="clarify_unresolved_0",
+                    issue_id="issue_unresolved_bookings",
+                    term="bookings",
+                    ambiguity_type=AmbiguityType.UNRESOLVED_ENTITY,
+                    prompt="What does 'bookings' refer to?",
+                )
+            ],
+        )
+    )
+    assert resp.status == PipelineStatus.SQL_READY
+    correction_user_msg = llm.calls[1][-1].content
+    assert "User Question: Top 5 regions by bookings" in correction_user_msg
+    assert "STRUCTURED NLU ENTITIES & CONSTRAINTS" in correction_user_msg
+    assert "USER CLARIFICATIONS" in correction_user_msg
+    assert "net_sales_amount" in correction_user_msg

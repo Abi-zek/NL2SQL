@@ -21,6 +21,7 @@ export default function App() {
 
   const [question, setQuestion] = useState("Show total account balance by account type for Active accounts");
   const [clarifications, setClarifications] = useState({});
+  const [clarificationSessionId, setClarificationSessionId] = useState(null);
   const [queryResult, setQueryResult] = useState(null);
   const [approval, setApproval] = useState(null);
   const [execResult, setExecResult] = useState(null);
@@ -94,6 +95,8 @@ export default function App() {
 
   async function handleConnectionChange(nextId) {
     setConnectionId(nextId);
+    setClarifications({});
+    setClarificationSessionId(null);
     setQueryResult(null);
     setApproval(null);
     setExecResult(null);
@@ -105,27 +108,64 @@ export default function App() {
     }
   }
 
-  async function handleSubmitQuestion(e) {
-    e.preventDefault();
+  async function submitQuestionRequest(isClarificationResubmit) {
     setError("");
     setApproval(null);
     setExecResult(null);
     setBusy(true);
     try {
-      const clarList = Object.entries(clarifications)
-        .filter(([, val]) => val && val.trim())
-        .map(([question_id, free_text]) => ({ question_id, free_text: free_text.trim() }));
-      const res = await api.submitQuery(
-        { question: question.trim(), connection_id: connectionId, clarifications: clarList },
-        auth.access_token
-      );
+      const payload = {
+        question: question.trim(),
+        connection_id: connectionId,
+      };
+      if (isClarificationResubmit && clarificationSessionId) {
+        const activeIds = new Set((queryResult?.clarification_questions || []).map((q) => q.question_id));
+        const clarList = Object.entries(clarifications)
+          .filter(([question_id]) => activeIds.has(question_id))
+          .map(([question_id, entry]) => ({
+            question_id,
+            selected_option: entry?.selected_option?.trim() || null,
+            free_text: entry?.free_text?.trim() || null,
+          }))
+          .filter((item) => item.selected_option || item.free_text);
+        if (clarList.length === 0) {
+          setError("Please select an option or enter a clarification before resubmitting.");
+          setBusy(false);
+          return;
+        }
+        payload.clarifications = clarList;
+        payload.clarification_session_id = clarificationSessionId;
+      } else {
+        setClarifications({});
+        setClarificationSessionId(null);
+      }
+      const res = await api.submitQuery(payload, auth.access_token);
       setQueryResult(res);
+      if (res.status === "needs_clarification") {
+        setClarificationSessionId(res.clarification_session_id || null);
+        // Keep all answers entered in this interaction visible if the
+        // server requires the same interaction to be submitted once more.
+        setClarifications((prev) => prev);
+      } else {
+        setClarificationSessionId(null);
+        setClarifications({});
+      }
       await refreshAudit(auth.access_token);
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  function handleSubmitQuestion(e) {
+    e.preventDefault();
+    submitQuestionRequest(false);
+  }
+
+  function handleResubmitClarifications(e) {
+    e.preventDefault();
+    submitQuestionRequest(true);
   }
 
   async function handleApprove() {
@@ -266,7 +306,13 @@ export default function App() {
             <form onSubmit={handleSubmitQuestion}>
               <textarea
                 value={question}
-                onChange={(e) => setQuestion(e.target.value)}
+                onChange={(e) => {
+                  setQuestion(e.target.value);
+                  if (clarificationSessionId) {
+                    setClarificationSessionId(null);
+                    setClarifications({});
+                  }
+                }}
                 placeholder="Ask a question about your authorized tables..."
                 required
               />
@@ -280,34 +326,59 @@ export default function App() {
 
           {queryResult?.status === "needs_clarification" && (
             <div className="card">
-              <h2>Clarification Required</h2>
-              {queryResult.clarification_questions.map((q) => (
-                <div key={q.question_id} style={{ marginBottom: 12 }}>
-                  <label>{q.prompt}</label>
-                  {q.options?.length > 0 && (
-                    <div className="row" style={{ marginBottom: 6 }}>
-                      {q.options.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          className="btn btn-ghost"
-                          onClick={() => setClarifications((prev) => ({ ...prev, [q.question_id]: opt }))}
-                        >
-                          {opt}
-                        </button>
-                      ))}
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+                <h2 style={{ margin: 0 }}>Clarification Required</h2>
+              </div>
+              <form onSubmit={handleResubmitClarifications}>
+                {queryResult.clarification_questions.map((q) => {
+                  const entry = clarifications[q.question_id] || {};
+                  return (
+                    <div key={q.question_id} style={{ marginBottom: 12 }}>
+                      <label>{q.prompt}</label>
+                      {q.options?.length > 0 && (
+                        <div className="row" style={{ marginBottom: 6 }}>
+                          {q.options.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              className={`btn ${entry.selected_option === opt ? "" : "btn-ghost"}`}
+                              onClick={() =>
+                                setClarifications((prev) => ({
+                                  ...prev,
+                                  [q.question_id]: {
+                                    selected_option: entry.selected_option === opt ? null : opt,
+                                    free_text: "",
+                                  },
+                                }))
+                              }
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {q.allow_free_text !== false && (
+                        <input
+                          value={entry.free_text || ""}
+                          onChange={(e) =>
+                            setClarifications((prev) => ({
+                              ...prev,
+                              [q.question_id]: {
+                                selected_option: null,
+                                free_text: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="Enter clarification..."
+                        />
+                      )}
                     </div>
-                  )}
-                  <input
-                    value={clarifications[q.question_id] || ""}
-                    onChange={(e) => setClarifications((prev) => ({ ...prev, [q.question_id]: e.target.value }))}
-                    placeholder="Enter clarification..."
-                  />
-                </div>
-              ))}
-              <button className="btn" onClick={handleSubmitQuestion} disabled={busy}>
-                Resubmit With Clarifications
-              </button>
+                  );
+                })}
+                <button className="btn" type="submit" disabled={busy}>
+                  Resubmit With Clarifications
+                </button>
+              </form>
             </div>
           )}
 

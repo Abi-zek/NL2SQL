@@ -1,7 +1,7 @@
 """Enterprise FastAPI orchestrator integrating NLU, Schema Linking, SQL Gen, Validation, RBAC, Approval, and Audit."""
 
 from __future__ import annotations
-
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 import uuid
@@ -28,6 +28,7 @@ from nl2sql.contracts.upstream import Dialect, MetadataCatalog
 from nl2sql.db import PostgresApprovalStore, PostgresAuditLogger, PostgresRBACRepository
 from nl2sql.linking import HybridSchemaLinker
 from nl2sql.nlu import NLUExtractor
+from nl2sql.pipeline.ambiguity import AmbiguityDetector
 from nl2sql.pipeline.generator import NL2SQLPipeline
 from nl2sql.providers.factory import create_embedding_provider, create_llm_provider
 from nl2sql.retrieval.retriever import SemanticContextRetriever
@@ -61,6 +62,7 @@ class SubmitQueryRequest(BaseModel):
     question: str = Field(min_length=1)
     connection_id: str = Field(min_length=1)
     clarifications: list[ClarificationAnswer] = Field(default_factory=list)
+    clarification_session_id: str | None = None
     few_shot_examples: list[FewShotExample] = Field(default_factory=list)
     skip_ambiguity_check: bool = False
 
@@ -75,6 +77,7 @@ class SubmitQueryResponse(BaseModel):
     sql_sha256: str | None = None
     max_rows: int = 1000
     explanation: SQLExplanation | None = None
+    clarification_session_id: str | None = None
     clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
     validation_issues: list[ValidationIssue] = Field(default_factory=list)
     error_message: str | None = None
@@ -178,6 +181,8 @@ def create_app(
     )
     nlu = NLUExtractor()
     linker = schema_linker or HybridSchemaLinker(nlu_extractor=nlu, metadata_client=metadata_client)
+    clarification_lock = threading.Lock()
+    clarification_sessions: dict[str, dict[str, Any]] = {}
 
     def get_pipeline() -> NL2SQLPipeline:
         if pipeline is not None:
@@ -203,7 +208,10 @@ def create_app(
             "queryVersionId": envelope.query_version_id,
             "sql": envelope.sql,
             "dialect": envelope.dialect.value,
-            "parameters": [p.model_dump() for p in envelope.parameters],
+            "parameters": [
+                {"name": p.name, "value": p.value, "dataType": p.data_type}
+                for p in envelope.parameters
+            ],
             "sqlSha256": envelope.sql_sha256,
             "userId": envelope.user_id,
             "sessionId": envelope.session_id,
@@ -258,7 +266,14 @@ def create_app(
                 db_status = "UP"
             except Exception:
                 db_status = "DOWN"
-        return {"status": "UP" if db_status != "DOWN" else "DEGRADED", "app_db": db_status}
+        return {
+            "status": "UP" if db_status != "DOWN" else "DEGRADED",
+            "app_db": db_status,
+            "llm": {
+                "model_profile": cfg.model_profile.value,
+                "model_id": cfg.resolved_model_id(),
+            },
+        }
 
     @app.get("/api/v1/connections")
     def list_connections(user: UserContext = Depends(get_current_user)) -> list[dict[str, Any]]:
@@ -381,8 +396,70 @@ def create_app(
             details={"question_len": len(req.question)},
         )
 
+        effective_question = req.question
+        issued_questions: list[ClarificationQuestion] = []
+        active_questions: list[ClarificationQuestion] = []
+        accepted_answers: dict[str, ClarificationAnswer] = {}
+        clar_session_id = (req.clarification_session_id or "").strip() or None
+
+        if clar_session_id is not None:
+            with clarification_lock:
+                sess = clarification_sessions.get(clar_session_id)
+            if sess is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Clarification session not found or expired.",
+                )
+            if (
+                sess["user_id"] != user.user_id
+                or sess["session_id"] != user.session_id
+                or sess["connection_id"] != req.connection_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Clarification session does not belong to current user/session/connection.",
+                )
+            if sess["question"] != req.question:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Original question cannot be modified during an active clarification session.",
+                )
+            effective_question = sess["question"]
+            issued_questions = list(sess["issued_questions"])
+            active_questions = list(sess["active_questions"])
+            accepted_answers = dict(sess["accepted_answers"])
+            if not req.clarifications:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Clarification answers are required to continue this clarification session.",
+                )
+            clar_errors = AmbiguityDetector.validate_clarifications(
+                req.clarifications,
+                active_questions,
+                accepted_question_ids=set(accepted_answers.keys()),
+                require_known_questions=True,
+            )
+            if clar_errors:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="; ".join(clar_errors),
+                )
+        elif req.clarifications:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Clarification answers require an active server-issued clarification_session_id.",
+            )
+
         raw_catalog = load_catalog(req.connection_id)
         catalog = rbac.filter_catalog(user, raw_catalog)
+        if clar_session_id is not None and sess["metadata_version"] != catalog.metadata_version:
+            with clarification_lock:
+                clarification_sessions.pop(clar_session_id, None)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Catalog metadata version changed during clarification; please resubmit the question.",
+            )
+
         table_id_map: dict[str, int] = {}
         if catalog_provider is None:
             try:
@@ -390,30 +467,91 @@ def create_app(
                 table_id_map = CatalogMapper.build_table_id_map(metadata_client.get_catalog_tables())
             except Exception:
                 table_id_map = {}
-        linking_result = linker.link(req.question, catalog, table_name_to_id=table_id_map or None)
+
+        base_linking = linker.link(
+            effective_question,
+            catalog,
+            table_name_to_id=table_id_map or None,
+        )
+
+        resolved_clarifications = []
+        combined_answers: list[ClarificationAnswer] = []
+        effective_linking = base_linking
+        if clar_session_id is not None:
+            # Combine previously accepted answers with the answers from this single interaction.
+            combined_answers = list(accepted_answers.values()) + list(req.clarifications)
+            effective_linking, resolved_clarifications, _ = linker.apply_clarifications(
+                effective_question,
+                catalog,
+                base_linking,
+                combined_answers,
+                issued_questions,
+                table_name_to_id=table_id_map or None,
+            )
+            # Retain every validated answer for this interaction, resolved or unresolved.
+            for ans in req.clarifications:
+                accepted_answers.setdefault(ans.question_id, ans)
+
         nl2sql_req = NL2SQLRequest(
-            question=req.question,
+            question=effective_question,
             catalog=catalog,
-            linking_result=linking_result,
-            clarifications=req.clarifications,
+            linking_result=effective_linking,
+            clarifications=combined_answers,
+            clarification_questions=issued_questions,
+            resolved_clarifications=resolved_clarifications,
             few_shot_examples=req.few_shot_examples,
             skip_ambiguity_check=req.skip_ambiguity_check,
         )
         resp = get_pipeline().run(nl2sql_req)
 
         if resp.status == PipelineStatus.NEEDS_CLARIFICATION:
+            if clar_session_id is not None:
+                with clarification_lock:
+                    clarification_sessions.pop(clar_session_id, None)
+                unresolved = "; ".join(
+                    f"{issue.term}: {issue.message}" for issue in resp.ambiguities
+                ) or "The remaining ambiguity could not be resolved by the supplied answers."
+                return SubmitQueryResponse(
+                    status=PipelineStatus.FAILED.value,
+                    dialect=resp.dialect,
+                    metadata_version=catalog.metadata_version,
+                    error_message=f"Essential ambiguity remains unresolved after this clarification interaction. {unresolved}",
+                )
+            active_sid = clar_session_id or str(uuid.uuid4())
+            with clarification_lock:
+                issued_by_id = {q.question_id: q for q in issued_questions}
+                for q in resp.clarification_questions:
+                    issued_by_id.setdefault(q.question_id, q)
+                clarification_sessions[active_sid] = {
+                    "user_id": user.user_id,
+                    "session_id": user.session_id,
+                    "connection_id": req.connection_id,
+                    "metadata_version": catalog.metadata_version,
+                    "question": effective_question,
+                    "issued_questions": list(issued_by_id.values()),
+                    "active_questions": list(resp.clarification_questions),
+                    "accepted_answers": accepted_answers,
+                }
             audit.log(
                 AuditEventType.CLARIFY,
                 user_id=user.user_id,
                 session_id=user.session_id,
                 connection_id=req.connection_id,
-                details={"questions": len(resp.clarification_questions)},
+                details={
+                    "questions": len(resp.clarification_questions),
+                },
             )
             return SubmitQueryResponse(
                 status=resp.status.value,
                 dialect=resp.dialect,
+                metadata_version=catalog.metadata_version,
+                clarification_session_id=active_sid,
                 clarification_questions=resp.clarification_questions,
             )
+
+        if clar_session_id is not None:
+            with clarification_lock:
+                clarification_sessions.pop(clar_session_id, None)
 
         if resp.status == PipelineStatus.FAILED or resp.generated_sql is None:
             audit.log(

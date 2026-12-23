@@ -89,8 +89,12 @@ class ClarificationQuestion(BaseModel):
     question_id: str
     issue_id: str
     prompt: str
+    term: str = ""
+    ambiguity_type: AmbiguityType | None = None
+    candidate_options: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)
     allow_free_text: bool = True
+    metadata_version: str = ""
 
 
 class ClarificationAnswer(BaseModel):
@@ -104,6 +108,22 @@ class ClarificationAnswer(BaseModel):
         """Return normalized answer text."""
         parts = [p.strip() for p in (self.selected_option, self.free_text) if p and p.strip()]
         return " - ".join(parts)
+
+
+class ResolvedClarification(BaseModel):
+    """Structured result of applying a user clarification answer to schema linking."""
+
+    question_id: str
+    issue_id: str = ""
+    term: str = ""
+    ambiguity_type: AmbiguityType | None = None
+    question_prompt: str = ""
+    answer_text: str
+    resolved_tables: list[str] = Field(default_factory=list)
+    resolved_columns: list[str] = Field(default_factory=list)
+    applied_constraint: str = ""
+    is_resolved: bool = False
+    resolution_note: str = ""
 
 
 class SQLParameter(BaseModel):
@@ -190,6 +210,8 @@ class NL2SQLRequest(BaseModel):
     catalog: MetadataCatalog
     linking_result: SchemaLinkingResult
     clarifications: list[ClarificationAnswer] = Field(default_factory=list)
+    clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
+    resolved_clarifications: list[ResolvedClarification] = Field(default_factory=list)
     few_shot_examples: list[FewShotExample] = Field(default_factory=list)
     skip_ambiguity_check: bool = False
 
@@ -202,6 +224,7 @@ class NL2SQLResponse(BaseModel):
     generated_sql: GeneratedSQL | None = None
     clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
     ambiguities: list[AmbiguityIssue] = Field(default_factory=list)
+    resolved_clarifications: list[ResolvedClarification] = Field(default_factory=list)
     validation_issues: list[ValidationIssue] = Field(default_factory=list)
     retrieved_context: RetrievedContext | None = None
     trace: GenerationTrace | None = None

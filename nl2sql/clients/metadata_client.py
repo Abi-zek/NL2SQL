@@ -61,8 +61,12 @@ class CatalogMapper:
         exclude_internal_tables: bool = True,
     ) -> MetadataCatalog:
         """Convert `/api/metadata/latest` DatabaseMetadata JSON to MetadataCatalog."""
-        db_type_raw = str(payload.get("databaseType") or "postgresql").strip().lower()
-        dialect = _JDBC_TO_DIALECT.get(db_type_raw, Dialect.POSTGRESQL)
+        db_type_raw = str(payload.get("databaseType") or "").strip().lower()
+        if not db_type_raw:
+            raise ValueError("Metadata payload is missing 'databaseType'; cannot determine SQL dialect.")
+        if db_type_raw not in _JDBC_TO_DIALECT:
+            raise ValueError(f"Unsupported database dialect: '{db_type_raw}'.")
+        dialect = _JDBC_TO_DIALECT[db_type_raw]
         database_name = str(payload.get("catalog") or "")
         engine_version = str(payload.get("databaseProductVersion") or "")
 

@@ -8,7 +8,12 @@ import re
 from typing import Any
 
 from nl2sql.clients.metadata_client import CatalogMapper, MetadataServiceClient
-from nl2sql.contracts.pipeline import ChunkType
+from nl2sql.contracts.pipeline import (
+    ChunkType,
+    ClarificationAnswer,
+    ClarificationQuestion,
+    ResolvedClarification,
+)
 from nl2sql.contracts.upstream import (
     JoinPath,
     KnowledgeGraphContext,
@@ -29,6 +34,10 @@ def _normalize_tokens(text: str) -> set[str]:
         parts.add(tok)
         if "_" in tok:
             parts.update(p for p in tok.split("_") if p)
+        if tok.endswith("ies") and len(tok) > 4:
+            parts.add(tok[:-3] + "y")
+        elif tok.endswith("es") and len(tok) > 4:
+            parts.add(tok[:-2])
         if tok.endswith("s") and len(tok) > 3:
             parts.add(tok[:-1])
     return parts
@@ -152,8 +161,6 @@ class HybridSchemaLinker:
                     }
                 )
             )
-            if len(verified_candidates) >= self._max_candidates:
-                break
 
         # 5. Resolve join paths across linked tables (Java Neo4j first, FK BFS fallback)
         linked_tables = self._unique_tables(verified_candidates)
@@ -174,6 +181,42 @@ class HybridSchemaLinker:
             overall_confidence=overall_conf,
         )
 
+    def apply_clarifications(
+        self,
+        question: str,
+        catalog: MetadataCatalog,
+        linking_result: SchemaLinkingResult,
+        clarifications: list[ClarificationAnswer],
+        clarification_questions: list[ClarificationQuestion],
+        *,
+        nlu_analysis: NLUAnalysis | None = None,
+        table_name_to_id: dict[str, int] | None = None,
+    ) -> tuple[SchemaLinkingResult, list[ResolvedClarification], NLUAnalysis]:
+        """Apply validated clarification answers once and recompute join paths consistently."""
+        from nl2sql.pipeline.ambiguity import AmbiguityDetector
+
+        base_nlu = nlu_analysis or self._nlu.extract(question)
+        updated_linking, resolved_records, updated_nlu = AmbiguityDetector.apply_clarifications(
+            catalog,
+            linking_result,
+            clarifications,
+            clarification_questions,
+            nlu_analysis=base_nlu,
+        )
+        effective_nlu = updated_nlu or base_nlu
+        id_map = {k.lower(): v for k, v in (table_name_to_id or self._table_name_to_id).items()}
+        linked_tables = self._unique_tables(updated_linking.linked_candidates)
+        updated_joins = self._resolve_join_paths(linked_tables, catalog, id_map)
+        updated_linking = updated_linking.model_copy(
+            update={
+                "entities": effective_nlu.entities,
+                "kg_context": updated_linking.kg_context.model_copy(
+                    update={"verified_join_paths": updated_joins}
+                ),
+            }
+        )
+        return updated_linking, resolved_records, effective_nlu
+
     @staticmethod
     def _lexical_match(
         catalog: MetadataCatalog,
@@ -181,12 +224,28 @@ class HybridSchemaLinker:
         analysis: NLUAnalysis,
     ) -> list[LinkedCandidate]:
         scored: list[LinkedCandidate] = []
+        business_tokens: set[str] = set()
+        for ent in analysis.business_entities:
+            business_tokens.update(_normalize_tokens(ent))
+
+        explicit_tables: set[str] = set()
+        for tbl in catalog.tables:
+            tbl_name_tokens = _normalize_tokens(tbl.table_name)
+            syn_tokens = set()
+            for syn in tbl.synonyms:
+                syn_tokens.update(_normalize_tokens(syn))
+            if (tbl_name_tokens & q_tokens) or (syn_tokens & q_tokens) or (tbl_name_tokens & business_tokens):
+                explicit_tables.add(tbl.qualified_name.lower())
+
         for tbl in catalog.tables:
             table_text = " ".join([tbl.table_name, tbl.description, *tbl.synonyms])
             t_score = _overlap_score(q_tokens, table_text)
             tbl_name_tokens = _normalize_tokens(tbl.table_name)
+            is_explicit_table = tbl.qualified_name.lower() in explicit_tables
             if tbl_name_tokens & q_tokens:
                 t_score = max(t_score, 0.72)
+            if tbl_name_tokens & business_tokens:
+                t_score = max(t_score, 0.85)
             if t_score >= 0.45:
                 scored.append(
                     LinkedCandidate(
@@ -213,6 +272,14 @@ class HybridSchemaLinker:
                     # Boost exact multi-token column name hits (e.g. account_type, credit_score)
                     if col_tokens and col_tokens.issubset(q_tokens):
                         c_score = max(c_score, 0.90)
+
+                # Contextual owning-table ranking: boost columns on explicitly referenced
+                # business-entity tables and penalize duplicate matches on unmentioned tables.
+                if is_explicit_table:
+                    c_score = min(0.99, c_score + 0.08)
+                elif explicit_tables:
+                    c_score = max(0.35, c_score - 0.22)
+
                 if c_score >= 0.45:
                     scored.append(
                         LinkedCandidate(
@@ -221,7 +288,7 @@ class HybridSchemaLinker:
                             schema_name=tbl.schema_name,
                             table_name=tbl.table_name,
                             column_name=col.name,
-                            confidence=round(min(0.98, c_score), 4),
+                            confidence=round(min(0.99, c_score), 4),
                             source="metadata",
                         )
                     )

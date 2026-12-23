@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from nl2sql.config import ModelProfile
 from nl2sql.contracts.pipeline import (
     ChunkType,
     ClarificationAnswer,
     ClarificationQuestion,
+    ResolvedClarification,
     RetrievedContext,
     ValidationIssue,
 )
 from nl2sql.contracts.upstream import Dialect, MetadataCatalog, SchemaLinkingResult
+
+if TYPE_CHECKING:
+    from nl2sql.nlu.extractor import NLUAnalysis
 
 _DIALECT_GUIDANCE: dict[Dialect, str] = {
     Dialect.POSTGRESQL: (
@@ -84,17 +90,91 @@ class PromptBuilder:
         return "\n\n".join(sections)
 
     @staticmethod
+    def format_nlu_context(
+        linking_result: SchemaLinkingResult,
+        nlu_analysis: NLUAnalysis | None = None,
+    ) -> str:
+        """Render structured NLU entities and explicit constraints for ambiguity and SQL prompts."""
+        grouped: dict[str, list[str]] = {}
+        for ent in linking_result.entities:
+            val = ent.normalized_value or ent.text
+            label = f"{ent.text} ({val})" if ent.normalized_value and ent.normalized_value.lower() != ent.text.lower() else ent.text
+            bucket = grouped.setdefault(ent.entity_type, [])
+            if label not in bucket:
+                bucket.append(label)
+
+        if nlu_analysis is not None:
+            for key, values in (
+                ("table", nlu_analysis.business_entities),
+                ("dimension", nlu_analysis.dimensions),
+                ("metric", nlu_analysis.metrics),
+                ("filter_value", nlu_analysis.filters),
+                ("sort", nlu_analysis.sorting),
+                ("time_range", nlu_analysis.time_constraints),
+            ):
+                bucket = grouped.setdefault(key, [])
+                for v in values:
+                    if v not in bucket:
+                        bucket.append(v)
+
+        lines = [f"- Intent: {linking_result.intent.value}"]
+        labels = [
+            ("table", "Business Entities"),
+            ("metric", "Metrics"),
+            ("dimension", "Dimensions / Grouping"),
+            ("filter_value", "Filters"),
+            ("time_range", "Time Constraints"),
+            ("sort", "Sorting"),
+            ("limit", "Limit"),
+        ]
+        for key, title in labels:
+            vals = grouped.get(key)
+            if vals:
+                lines.append(f"- {title}: {', '.join(vals)}")
+
+        if nlu_analysis is not None and nlu_analysis.explicit_requirements:
+            lines.append(f"- Explicit Requirements: {', '.join(nlu_analysis.explicit_requirements)}")
+
+        return "### STRUCTURED NLU ENTITIES & CONSTRAINTS\n" + "\n".join(lines)
+
+    @staticmethod
     def format_clarifications(
         questions: list[ClarificationQuestion] | None,
         answers: list[ClarificationAnswer],
+        resolved_clarifications: list[ResolvedClarification] | None = None,
     ) -> str:
-        """Render user clarification Q&A pairs for downstream prompting."""
-        if not answers:
+        """Render user clarification Q&A pairs and resolved schema mappings for prompting."""
+        if not answers and not resolved_clarifications:
             return ""
-        q_map = {q.question_id: q.prompt for q in (questions or [])}
-        lines = ["### USER CLARIFICATIONS"]
+        q_map = {q.question_id: q for q in (questions or [])}
+        lines = [
+            "### STRUCTURED USER CLARIFICATIONS",
+            "Note: Use these answers to resolve business intent; never invent tables/columns outside VERIFIED TABLES & COLUMNS.",
+        ]
+        if resolved_clarifications:
+            for rc in resolved_clarifications:
+                q = q_map.get(rc.question_id)
+                q_text = rc.question_prompt or (q.prompt if q else "")
+                term_label = rc.term or (q.term if q else "")
+                header = q_text or (f"Clarification for '{term_label}'" if term_label else "User clarification")
+                if rc.is_resolved:
+                    mapping = ""
+                    if rc.resolved_columns:
+                        mapping = f" -> Verified mapping: {', '.join(rc.resolved_columns)}"
+                    elif rc.resolved_tables:
+                        mapping = f" -> Verified mapping: {', '.join(rc.resolved_tables)}"
+                    elif rc.applied_constraint:
+                        mapping = f" -> Applied constraint: {rc.applied_constraint}"
+                    lines.append(f"- Q ({header}): {rc.answer_text}{mapping}")
+                else:
+                    lines.append(
+                        f"- Q ({header}): {rc.answer_text} -> UNRESOLVED: {rc.resolution_note}"
+                    )
+            return "\n".join(lines)
+
         for ans in answers:
-            q_text = q_map.get(ans.question_id, ans.question_id)
+            q = q_map.get(ans.question_id)
+            q_text = q.prompt if q else (f"Clarification for '{q.term}'" if q and q.term else "User clarification")
             lines.append(f"- Q ({q_text}): {ans.resolved_text()}")
         return "\n".join(lines)
 
@@ -105,16 +185,25 @@ class PromptBuilder:
         linking_result: SchemaLinkingResult,
         retrieved: RetrievedContext,
         clarifications: list[ClarificationAnswer] | None = None,
+        *,
+        clarification_questions: list[ClarificationQuestion] | None = None,
+        resolved_clarifications: list[ResolvedClarification] | None = None,
+        nlu_analysis: NLUAnalysis | None = None,
     ) -> list[dict[str, str]]:
         """Build messages asking the LLM whether material semantic ambiguity remains."""
         schema_block = self.format_schema_context(catalog, linking_result, retrieved)
-        clar_block = self.format_clarifications(None, clarifications or [])
+        nlu_block = self.format_nlu_context(linking_result, nlu_analysis)
+        clar_block = self.format_clarifications(
+            clarification_questions, clarifications or [], resolved_clarifications
+        )
 
         system = (
             "You are an enterprise NL2SQL ambiguity analyzer. "
             "Determine ONLY if the user's question has a material ambiguity that would make "
             "generated SQL unsafe or materially wrong (e.g., unclear metric definition, missing "
             "required timeframe for 'recent/latest', or competing tables/columns). "
+            "Use STRUCTURED NLU ENTITIES & CONSTRAINTS and owning-table context to resolve "
+            "table/column ownership automatically whenever clear. "
             "Do NOT ask trivial style questions. Return valid JSON matching:\n"
             '{"is_ambiguous": bool, "issues": [{"term": str, "ambiguity_type": '
             '"ambiguous_metric|missing_timeframe|underspecified_aggregation|multiple_table_candidates|multiple_column_candidates|unresolved_entity", '
@@ -123,7 +212,7 @@ class PromptBuilder:
         user_parts = [
             f"Database Dialect: {catalog.dialect.value}",
             f"User Question: {question}",
-            f"Detected Intent: {linking_result.intent.value}",
+            nlu_block,
             schema_block,
         ]
         if clar_block:
@@ -143,15 +232,19 @@ class PromptBuilder:
         *,
         clarifications: list[ClarificationAnswer] | None = None,
         clarification_questions: list[ClarificationQuestion] | None = None,
+        resolved_clarifications: list[ResolvedClarification] | None = None,
         profile: ModelProfile | None = None,
+        nlu_analysis: NLUAnalysis | None = None,
     ) -> list[dict[str, str]]:
         """Build grounded messages for dialect-aware SQL generation and explanation."""
-        dialect_rule = _DIALECT_GUIDANCE.get(
-            catalog.dialect,
-            f"Target Dialect: {catalog.dialect.value}. Use named parameter placeholders like :param_name.",
-        )
+        if catalog.dialect not in _DIALECT_GUIDANCE:
+            raise ValueError(f"Unsupported SQL dialect: '{catalog.dialect}'.")
+        dialect_rule = _DIALECT_GUIDANCE[catalog.dialect]
         schema_block = self.format_schema_context(catalog, linking_result, retrieved)
-        clar_block = self.format_clarifications(clarification_questions, clarifications or [])
+        nlu_block = self.format_nlu_context(linking_result, nlu_analysis)
+        clar_block = self.format_clarifications(
+            clarification_questions, clarifications or [], resolved_clarifications
+        )
         profile_note = f"\nModel Hint: {profile.prompt_notes}" if profile and profile.prompt_notes else ""
 
         system = (
@@ -189,7 +282,7 @@ class PromptBuilder:
 
         user_parts = [
             f"User Question: {question}",
-            f"Detected Intent: {linking_result.intent.value}",
+            nlu_block,
             schema_block,
         ]
         if clar_block:
@@ -208,9 +301,18 @@ class PromptBuilder:
         catalog: MetadataCatalog,
         linking_result: SchemaLinkingResult,
         retrieved: RetrievedContext,
+        *,
+        clarifications: list[ClarificationAnswer] | None = None,
+        clarification_questions: list[ClarificationQuestion] | None = None,
+        resolved_clarifications: list[ResolvedClarification] | None = None,
+        nlu_analysis: NLUAnalysis | None = None,
     ) -> list[dict[str, str]]:
         """Build messages for bounded self-correction when SQLGlot verification fails."""
         schema_block = self.format_schema_context(catalog, linking_result, retrieved)
+        nlu_block = self.format_nlu_context(linking_result, nlu_analysis)
+        clar_block = self.format_clarifications(
+            clarification_questions, clarifications or [], resolved_clarifications
+        )
         issue_lines = "\n".join(
             f"- [{issue.code}] ({issue.severity.value}): {issue.message}" for issue in issues
         )
@@ -220,11 +322,13 @@ class PromptBuilder:
             "Fix ALL listed issues while preserving the user's intent:\n"
             "1. Use ONLY verified tables and columns listed in VERIFIED TABLES & COLUMNS; remove any "
             "unnecessary JOINs to tables not needed for the query.\n"
-            "2. Check every table alias (e.g., if `l` aliases `public.loans`, use `l.loan_type`, "
+            "2. Preserve all filters, aggregations, grouping, sorting, limits, and time constraints "
+            "from the original User Question and STRUCTURED NLU ENTITIES & CONSTRAINTS.\n"
+            "3. Check every table alias (e.g., if `l` aliases `public.loans`, use `l.loan_type`, "
             "never `lp.loan_type`). Follow any column-location hints in VERIFICATION ERRORS.\n"
-            "3. Generate a single read-only SELECT/WITH query using :param_name placeholders for "
+            "4. Generate a single read-only SELECT/WITH query using :param_name placeholders for "
             "string filter literals (and matching entries in `parameters`).\n"
-            "4. Return ONLY raw JSON matching this exact schema:\n"
+            "5. Return ONLY raw JSON matching this exact schema:\n"
             "{\n"
             '  "sql": "SELECT ...",\n'
             '  "parameters": [{"name": "param_name", "value": "val", "data_type": "text"}],\n'
@@ -239,14 +343,17 @@ class PromptBuilder:
             "  }\n"
             "}"
         )
-        user = (
-            f"User Question: {question}\n"
-            f"Target Dialect: {catalog.dialect.value}\n\n"
-            f"### FAILED SQL\n{previous_sql}\n\n"
-            f"### VERIFICATION ERRORS\n{issue_lines}\n\n"
-            f"{schema_block}"
-        )
+        user_parts = [
+            f"User Question: {question}",
+            f"Target Dialect: {catalog.dialect.value}",
+            nlu_block,
+            f"### FAILED SQL\n{previous_sql}",
+            f"### VERIFICATION ERRORS\n{issue_lines}",
+            schema_block,
+        ]
+        if clar_block:
+            user_parts.append(clar_block)
         return [
             {"role": "system", "content": system},
-            {"role": "user", "content": user},
+            {"role": "user", "content": "\n\n".join(user_parts)},
         ]

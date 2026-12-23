@@ -140,3 +140,45 @@ def test_verifier_enforces_parameterization_subqueries_and_select_into() -> None
     )
     assert hint_res.is_valid is False
     assert any("public.fact_sales" in i.message for i in hint_res.issues)
+
+
+def test_verifier_supports_all_configured_dialects_and_rejects_unsupported() -> None:
+    from nl2sql.contracts.upstream import Dialect
+
+    verifier = SQLGlotVerifier()
+    base_catalog = make_sample_catalog()
+
+    for dialect, sql in (
+        (Dialect.POSTGRESQL, "SELECT region_name FROM public.dim_geography LIMIT 5"),
+        (Dialect.REDSHIFT, "SELECT region_name FROM public.dim_geography LIMIT 5"),
+        (Dialect.TSQL, "SELECT TOP 5 region_name FROM public.dim_geography"),
+        (Dialect.DATABRICKS, "SELECT region_name FROM public.dim_geography LIMIT 5"),
+    ):
+        cat = base_catalog.model_copy(update={"dialect": dialect})
+        res = verifier.verify(sql, cat)
+        assert res.is_valid is True, f"Dialect {dialect} failed: {res.issues}"
+
+    bad_cat = base_catalog.model_copy(update={"dialect": "oracle"})  # type: ignore[arg-type]
+    bad_res = verifier.verify("SELECT region_name FROM public.dim_geography", bad_cat)
+    assert bad_res.is_valid is False
+    assert any(i.code == "UNSUPPORTED_DIALECT" for i in bad_res.issues)
+
+
+def test_verifier_rejects_tautological_join_and_invalid_typed_parameter_values() -> None:
+    verifier = SQLGlotVerifier()
+    catalog = make_sample_catalog()
+
+    taut_res = verifier.verify(
+        "SELECT s.net_sales_amount FROM public.fact_sales s JOIN public.dim_geography g ON g.region_id = g.region_id",
+        catalog,
+    )
+    assert taut_res.is_valid is False
+    assert any(i.code == "TAUTOLOGICAL_JOIN" for i in taut_res.issues)
+
+    bad_param_res = verifier.verify(
+        "SELECT s.net_sales_amount FROM public.fact_sales s WHERE s.order_date > :start_date",
+        catalog,
+        parameters=[SQLParameter(name="start_date", value="not-a-date", data_type="date")],
+    )
+    assert bad_param_res.is_valid is False
+    assert any(i.code == "INVALID_PARAMETER_VALUE" for i in bad_param_res.issues)

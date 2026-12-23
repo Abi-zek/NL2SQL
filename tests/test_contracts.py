@@ -25,20 +25,25 @@ def test_model_profiles_include_all_candidate_slms() -> None:
 
 
 def test_settings_resolve_default_and_override_model_id() -> None:
-    default_settings = NL2SQLSettings(model_profile=ModelProfileName.PHI_4_MINI)
+    default_settings = NL2SQLSettings(
+        _env_file=None,
+        model_profile=ModelProfileName.PHI_4_MINI,
+        llm_model_id="",
+    )
     assert default_settings.resolved_model_id() == "microsoft/Phi-4-mini-instruct"
     assert default_settings.resolved_runtime_model_id() == "phi4-mini:3.8b-q4_K_M"
 
     custom_settings = NL2SQLSettings(
+        _env_file=None,
         model_profile=ModelProfileName.GEMMA_3_4B,
         llm_model_id="gemma-3-4b-it-q4_k_m",
     )
     assert custom_settings.resolved_model_id() == "gemma-3-4b-it-q4_k_m"
     assert custom_settings.resolved_runtime_model_id() == "gemma-3-4b-it-q4_k_m"
 
-
 def test_factory_respects_embedding_backend_and_llm_runtime_settings() -> None:
     settings = NL2SQLSettings(
+        _env_file=None,
         model_profile=ModelProfileName.LLAMA_3_2_3B,
         llm_base_url="http://localhost:11434/v1",
         llm_context_length=4096,
@@ -50,7 +55,6 @@ def test_factory_respects_embedding_backend_and_llm_runtime_settings() -> None:
     assert llm.model_id == "llama3.2:3b"
     assert isinstance(embedder, OpenAICompatibleEmbeddingProvider)
     assert embedder.dimensions == 768
-
 
 def test_sql_explanation_coerces_string_fields_to_lists() -> None:
     exp = SQLExplanation(

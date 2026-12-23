@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.execution;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import java.util.List;
 
 public record ExecutionRequest(
@@ -20,7 +21,7 @@ public record ExecutionRequest(
     public record ParameterItem(
             String name,
             Object value,
-            String dataType
+            @JsonAlias("data_type") String dataType
     ) {
     }
 }

@@ -17,6 +17,7 @@ from nl2sql.contracts.pipeline import (
     SQLParameter,
     ValidationIssue,
 )
+from nl2sql.nlu.extractor import NLUExtractor
 from nl2sql.pipeline.ambiguity import AmbiguityDetector
 from nl2sql.pipeline.sql_verifier import SQLGlotVerifier
 from nl2sql.prompts.builder import PromptBuilder
@@ -67,33 +68,122 @@ class NL2SQLPipeline:
         """Run the NL2SQL pipeline for a single user request."""
         overall_start = time.perf_counter()
 
-        # 1. Semantic context retrieval (version-scoped)
+        nlu_extractor = NLUExtractor()
+        base_nlu = nlu_extractor.extract(request.question)
+
+        # 1. Single authoritative clarification application:
+        # If upstream already produced resolved_clarifications, consume them directly without re-applying.
+        if request.resolved_clarifications:
+            effective_linking = request.linking_result
+            resolved_clarifications = list(request.resolved_clarifications)
+            effective_nlu = nlu_extractor.apply_clarification_constraints(
+                base_nlu, resolved_clarifications
+            )
+            linked_tables = list(dict.fromkeys(
+                f"{c.schema_name}.{c.table_name}"
+                for c in effective_linking.linked_candidates
+            ))
+            from nl2sql.linking.schema_linker import find_fk_join_paths
+            effective_linking = effective_linking.model_copy(
+                update={
+                    "kg_context": effective_linking.kg_context.model_copy(
+                        update={"verified_join_paths": find_fk_join_paths(linked_tables, request.catalog)}
+                    )
+                }
+            )
+        elif request.clarifications:
+            clar_errors = self._ambiguity.validate_clarifications(
+                request.clarifications, request.clarification_questions
+            )
+            if clar_errors:
+                return NL2SQLResponse(
+                    status=PipelineStatus.FAILED,
+                    dialect=request.catalog.dialect,
+                    error_message="; ".join(clar_errors),
+                    trace=GenerationTrace(
+                        model_profile=self._llm.profile_name,
+                        model_id=self._llm.model_id,
+                        latency_ms=round((time.perf_counter() - overall_start) * 1000.0, 2),
+                    ),
+                )
+            effective_linking, resolved_clarifications, updated_nlu = self._ambiguity.apply_clarifications(
+                request.catalog,
+                request.linking_result,
+                request.clarifications,
+                request.clarification_questions,
+                nlu_analysis=base_nlu,
+            )
+            effective_nlu = updated_nlu or base_nlu
+            linked_tables = list(dict.fromkeys(
+                f"{c.schema_name}.{c.table_name}"
+                for c in effective_linking.linked_candidates
+            ))
+            from nl2sql.linking.schema_linker import find_fk_join_paths
+            updated_joins = find_fk_join_paths(linked_tables, request.catalog)
+            effective_linking = effective_linking.model_copy(
+                update={
+                    "kg_context": effective_linking.kg_context.model_copy(
+                        update={"verified_join_paths": updated_joins}
+                    )
+                }
+            )
+        else:
+            effective_linking = request.linking_result
+            resolved_clarifications = []
+            effective_nlu = base_nlu
+
+        # 2. Semantic context retrieval (version-scoped)
         ret_start = time.perf_counter()
         retrieved = self._retriever.retrieve(
             request.question,
             request.catalog,
-            request.linking_result,
+            effective_linking,
             few_shot_examples=request.few_shot_examples,
             top_k=self._settings.retrieval_top_k,
         )
         retrieval_ms = (time.perf_counter() - ret_start) * 1000.0
 
-        # 2. Ambiguity detection & clarification before SQL generation
+        # 3. Ambiguity detection & re-evaluation before SQL generation
         if not request.skip_ambiguity_check:
             ambiguities, questions = self._ambiguity.detect(
                 request.question,
                 request.catalog,
-                request.linking_result,
+                effective_linking,
                 retrieved,
                 request.clarifications,
+                clarification_questions=request.clarification_questions,
+                resolved_clarifications=resolved_clarifications,
+                nlu_analysis=effective_nlu,
                 use_llm=use_llm_ambiguity_check,
             )
             if questions:
+                if request.clarifications:
+                    unresolved = "; ".join(
+                        f"{issue.term}: {issue.message}" for issue in ambiguities
+                    ) or "The remaining ambiguity could not be resolved."
+                    return NL2SQLResponse(
+                        status=PipelineStatus.FAILED,
+                        dialect=request.catalog.dialect,
+                        ambiguities=ambiguities,
+                        resolved_clarifications=resolved_clarifications,
+                        retrieved_context=retrieved,
+                        error_message=(
+                            "Essential ambiguity remains unresolved after this clarification interaction. "
+                            f"{unresolved}"
+                        ),
+                        trace=GenerationTrace(
+                            model_profile=self._llm.profile_name,
+                            model_id=self._llm.model_id,
+                            retrieval_ms=round(retrieval_ms, 2),
+                            latency_ms=round((time.perf_counter() - overall_start) * 1000.0, 2),
+                        ),
+                    )
                 return NL2SQLResponse(
                     status=PipelineStatus.NEEDS_CLARIFICATION,
                     dialect=request.catalog.dialect,
                     clarification_questions=questions,
                     ambiguities=ambiguities,
+                    resolved_clarifications=resolved_clarifications,
                     retrieved_context=retrieved,
                     trace=GenerationTrace(
                         model_profile=self._llm.profile_name,
@@ -103,7 +193,7 @@ class NL2SQLPipeline:
                     ),
                 )
 
-        # 3. Initial SQL generation
+        # 4. Initial SQL generation
         total_prompt_tokens = 0
         total_completion_tokens = 0
         profile = self._settings.active_profile()
@@ -111,10 +201,13 @@ class NL2SQLPipeline:
         raw_msgs = self._prompt_builder.build_generation_messages(
             request.question,
             request.catalog,
-            request.linking_result,
+            effective_linking,
             retrieved,
             clarifications=request.clarifications,
+            clarification_questions=request.clarification_questions,
+            resolved_clarifications=resolved_clarifications,
             profile=profile,
+            nlu_analysis=effective_nlu,
         )
         messages = [ChatMessage(**m) for m in raw_msgs]
 
@@ -149,8 +242,12 @@ class NL2SQLPipeline:
                 payload.sql,
                 verification.issues,
                 request.catalog,
-                request.linking_result,
+                effective_linking,
                 retrieved,
+                clarifications=request.clarifications,
+                clarification_questions=request.clarification_questions,
+                resolved_clarifications=resolved_clarifications,
+                nlu_analysis=effective_nlu,
             )
             corr_msgs = [ChatMessage(**m) for m in corr_msgs_raw]
             try:
@@ -213,6 +310,7 @@ class NL2SQLPipeline:
             status=PipelineStatus.SQL_READY,
             dialect=request.catalog.dialect,
             generated_sql=generated,
+            resolved_clarifications=resolved_clarifications,
             validation_issues=verification.issues,
             retrieved_context=retrieved,
             trace=trace,

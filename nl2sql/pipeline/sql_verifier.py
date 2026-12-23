@@ -8,6 +8,8 @@ validation before execution remains independent.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
@@ -56,7 +58,19 @@ class SQLGlotVerifier:
         parameters: list[SQLParameter] | None = None,
     ) -> SQLVerificationResult:
         """Verify syntax, single-statement read-only semantics, tables, columns, and parameters."""
-        dialect_name = _SQLGLOT_DIALECT.get(catalog.dialect, "postgres")
+        if catalog.dialect not in _SQLGLOT_DIALECT:
+            return SQLVerificationResult(
+                is_valid=False,
+                is_read_only=False,
+                issues=[
+                    ValidationIssue(
+                        code="UNSUPPORTED_DIALECT",
+                        severity=ValidationSeverity.ERROR,
+                        message=f"Unsupported SQL dialect: '{catalog.dialect}'.",
+                    )
+                ],
+            )
+        dialect_name = _SQLGLOT_DIALECT[catalog.dialect]
         stripped = sql.strip()
         if not stripped:
             return SQLVerificationResult(
@@ -298,6 +312,28 @@ class SQLGlotVerifier:
                         )
                     )
 
+        # 3c. Reject tautological join predicates (e.g. a.id = a.id)
+        for join_node in tree.find_all(exp.Join):
+            on_expr = join_node.args.get("on")
+            if on_expr is not None:
+                for eq in on_expr.find_all(exp.EQ):
+                    if (
+                        isinstance(eq.left, exp.Column)
+                        and isinstance(eq.right, exp.Column)
+                        and eq.left.sql(dialect=dialect_name).lower()
+                        == eq.right.sql(dialect=dialect_name).lower()
+                    ):
+                        issues.append(
+                            ValidationIssue(
+                                code="TAUTOLOGICAL_JOIN",
+                                severity=ValidationSeverity.ERROR,
+                                message=(
+                                    f"Tautological JOIN predicate '{eq.sql(dialect=dialect_name)}' "
+                                    "compares a column to itself."
+                                ),
+                            )
+                        )
+
         # 4. Verify parameter placeholders match declared SQLParameters cleanly
         sql_placeholders = {
             ph.name.lstrip(":$@")
@@ -371,6 +407,75 @@ class SQLGlotVerifier:
                     ),
                 )
             )
+
+        # 4b. Validate declared parameter values against their declared data_type
+        for p in parameters or []:
+            dtype = (p.data_type or "text").strip().lower()
+            val = p.value
+            if val is None:
+                continue
+            if dtype == "date":
+                try:
+                    date.fromisoformat(str(val).strip())
+                except ValueError:
+                    issues.append(
+                        ValidationIssue(
+                            code="INVALID_PARAMETER_VALUE",
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Parameter '{p.name}' has data_type='date' but invalid ISO date value {val!r}.",
+                        )
+                    )
+            elif dtype in {"timestamp", "timestamptz"}:
+                try:
+                    datetime.fromisoformat(str(val).strip().replace("Z", "+00:00"))
+                except ValueError:
+                    issues.append(
+                        ValidationIssue(
+                            code="INVALID_PARAMETER_VALUE",
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Parameter '{p.name}' has data_type='{dtype}' but invalid timestamp value {val!r}.",
+                        )
+                    )
+            elif dtype in {"int", "integer", "int4", "bigint", "int8", "long"}:
+                if isinstance(val, bool):
+                    issues.append(
+                        ValidationIssue(
+                            code="INVALID_PARAMETER_VALUE",
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Parameter '{p.name}' has data_type='{dtype}' but boolean value {val!r}.",
+                        )
+                    )
+                else:
+                    try:
+                        int(str(val).strip())
+                    except ValueError:
+                        issues.append(
+                            ValidationIssue(
+                                code="INVALID_PARAMETER_VALUE",
+                                severity=ValidationSeverity.ERROR,
+                                message=f"Parameter '{p.name}' has data_type='{dtype}' but non-integer value {val!r}.",
+                            )
+                        )
+            elif dtype in {"numeric", "decimal", "float", "double", "real"}:
+                try:
+                    Decimal(str(val).strip())
+                except InvalidOperation:
+                    issues.append(
+                        ValidationIssue(
+                            code="INVALID_PARAMETER_VALUE",
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Parameter '{p.name}' has data_type='{dtype}' but non-numeric value {val!r}.",
+                        )
+                    )
+            elif dtype in {"boolean", "bool"}:
+                if not isinstance(val, bool) and str(val).strip().lower() not in {"true", "false", "1", "0"}:
+                    issues.append(
+                        ValidationIssue(
+                            code="INVALID_PARAMETER_VALUE",
+                            severity=ValidationSeverity.ERROR,
+                            message=f"Parameter '{p.name}' has data_type='{dtype}' but invalid boolean value {val!r}.",
+                        )
+                    )
 
         has_errors = any(i.severity == ValidationSeverity.ERROR for i in issues)
         return SQLVerificationResult(

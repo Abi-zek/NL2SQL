@@ -124,22 +124,57 @@ public class JdbcExecutionService {
             Map<String, ExecutionRequest.ParameterItem> paramMap,
             List<ExecutionRequest.ParameterItem> orderedOut
     ) {
-        StringBuilder out = new StringBuilder();
-        Matcher m = NAMED_PARAM.matcher(sql);
-        int last = 0;
-        while (m.find()) {
-            out.append(sql, last, m.start());
-            String name = m.group(1);
-            ExecutionRequest.ParameterItem item = paramMap.get(name);
-            if (item == null) {
-                throw new IllegalArgumentException("Missing declared parameter for placeholder :" + name);
+        StringBuilder out = new StringBuilder(sql.length());
+        int n = sql.length();
+        boolean inSingleQuote = false;
+        int i = 0;
+        while (i < n) {
+            char ch = sql.charAt(i);
+            if (ch == '\'') {
+                out.append(ch);
+                if (inSingleQuote && i + 1 < n && sql.charAt(i + 1) == '\'') {
+                    out.append('\'');
+                    i += 2;
+                    continue;
+                }
+                inSingleQuote = !inSingleQuote;
+                i++;
+                continue;
             }
-            orderedOut.add(item);
-            out.append('?');
-            last = m.end();
+            if (!inSingleQuote && ch == ':') {
+                if (i + 1 < n && sql.charAt(i + 1) == ':') {
+                    out.append("::");
+                    i += 2;
+                    continue;
+                }
+                if (i + 1 < n && isIdentStart(sql.charAt(i + 1))) {
+                    int end = i + 2;
+                    while (end < n && isIdentPart(sql.charAt(end))) {
+                        end++;
+                    }
+                    String name = sql.substring(i + 1, end);
+                    ExecutionRequest.ParameterItem item = paramMap.get(name);
+                    if (item == null) {
+                        throw new IllegalArgumentException("Missing declared parameter for placeholder :" + name);
+                    }
+                    orderedOut.add(item);
+                    out.append('?');
+                    i = end;
+                    continue;
+                }
+            }
+            out.append(ch);
+            i++;
         }
-        out.append(sql, last, sql.length());
         return out.toString();
+    }
+
+    private static boolean isIdentStart(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    }
+
+    private static boolean isIdentPart(char c) {
+        return isIdentStart(c) || (c >= '0' && c <= '9');
     }
 
     private static void bindParameter(PreparedStatement stmt, int index, ExecutionRequest.ParameterItem item) throws SQLException {
@@ -155,8 +190,15 @@ public class JdbcExecutionService {
             case "numeric", "decimal" -> stmt.setBigDecimal(index, new BigDecimal(val.toString()));
             case "float", "double", "real" -> stmt.setDouble(index, Double.parseDouble(val.toString()));
             case "boolean", "bool" -> stmt.setBoolean(index, Boolean.parseBoolean(val.toString()));
-            case "date" -> stmt.setDate(index, Date.valueOf(val.toString()));
-            case "timestamp", "timestamptz" -> stmt.setTimestamp(index, Timestamp.from(java.time.Instant.parse(val.toString())));
+            case "date" -> stmt.setDate(index, Date.valueOf(val.toString().trim()));
+            case "timestamp", "timestamptz" -> {
+                String rawTs = val.toString().trim();
+                try {
+                    stmt.setTimestamp(index, Timestamp.from(java.time.Instant.parse(rawTs)));
+                } catch (Exception ignored) {
+                    stmt.setTimestamp(index, Timestamp.valueOf(rawTs.replace('T', ' ')));
+                }
+            }
             default -> stmt.setString(index, val.toString());
         }
     }

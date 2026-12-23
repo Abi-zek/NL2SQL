@@ -170,3 +170,21 @@ def test_metadata_service_client_uses_mock_transport() -> None:
     catalog = client.fetch_metadata_catalog(connection_id="conn-bankcorp")
     assert catalog.connection_id == "conn-bankcorp"
     assert client.semantic_search("balance") == {"candidates": []}
+
+
+def test_catalog_mapper_rejects_unsupported_or_missing_database_type() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="Unsupported database dialect"):
+        CatalogMapper.from_database_metadata(
+            {"databaseType": "mysql", "catalog": "shop", "tables": []},
+            connection_id="conn-mysql",
+            metadata_version="v1",
+        )
+
+    with pytest.raises(ValueError, match="missing 'databaseType'"):
+        CatalogMapper.from_database_metadata(
+            {"catalog": "shop", "tables": []},
+            connection_id="conn-unknown",
+            metadata_version="v1",
+        )

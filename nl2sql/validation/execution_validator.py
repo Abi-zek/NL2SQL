@@ -83,13 +83,25 @@ class ExecutionPolicyValidator:
         base = self._base_verifier.verify(sql, catalog, parameters)
         issues = list(base.issues)
 
-        dialect_name = _SQLGLOT_DIALECT.get(catalog.dialect, "postgres")
         effective_max = (
             self._rbac.max_rows_for(user, self._max_rows)
             if (self._rbac is not None and user is not None)
             else self._max_rows
         )
         has_limit = False
+
+        if catalog.dialect not in _SQLGLOT_DIALECT:
+            return ExecutionValidationResult(
+                is_allowed=False,
+                is_read_only=False,
+                issues=issues,
+                referenced_tables=base.referenced_tables,
+                referenced_columns=base.referenced_columns,
+                effective_max_rows=effective_max,
+                has_limit=False,
+            )
+
+        dialect_name = _SQLGLOT_DIALECT[catalog.dialect]
 
         try:
             expressions = [e for e in sqlglot.parse(sql.strip(), read=dialect_name) if e is not None]

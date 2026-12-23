@@ -274,3 +274,61 @@ def test_backend_logs_fail_on_java_403_and_does_not_restore_consumed_approval() 
         headers=hdr,
     )
     assert res2.status_code == 403
+
+
+def test_backend_rejects_empty_clarification_and_relinks_with_valid_clarification() -> None:
+    client, _ = _make_client()
+    hdr = {
+        "Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'user_id': 'alice', 'roles': ['analyst']}).json()['access_token']}"
+    }
+
+    initial = client.post(
+        "/api/v1/queries/submit",
+        json={
+            "question": "Show total bookings by account type",
+            "connection_id": "conn-pg-banking",
+        },
+        headers=hdr,
+    )
+
+    assert initial.status_code == 200
+    initial_data = initial.json()
+    assert initial_data["status"] == "needs_clarification"
+
+    session_id = initial_data["clarification_session_id"]
+    assert session_id
+
+    question_id = initial_data["clarification_questions"][0]["question_id"]
+    assert question_id
+
+    bad = client.post(
+        "/api/v1/queries/submit",
+        json={
+            "question": "Show total bookings by account type",
+            "connection_id": "conn-pg-banking",
+            "clarification_session_id": session_id,
+            "clarifications": [
+                {"question_id": question_id, "free_text": "   "}
+            ],
+        },
+        headers=hdr,
+    )
+
+    assert bad.status_code == 422
+    assert "must not be empty" in bad.json()["detail"]
+
+    ok = client.post(
+        "/api/v1/queries/submit",
+        json={
+            "question": "Show total bookings by account type",
+            "connection_id": "conn-pg-banking",
+            "clarification_session_id": session_id,
+            "clarifications": [
+                {"question_id": question_id, "free_text": "Active accounts"}
+            ],
+        },
+        headers=hdr,
+    )
+
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "sql_ready"
