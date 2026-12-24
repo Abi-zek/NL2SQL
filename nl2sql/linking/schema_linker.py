@@ -62,6 +62,37 @@ class _RankedLink:
     best_raw_conf: float = 0.0
 
 
+def _canonical_word(word: str) -> str:
+    word = word.lower()
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith("es") and len(word) > 4:
+        return word[:-2]
+    if word.endswith("s") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _identifier_parts(text: str) -> set[str]:
+    """Return meaningful identifier components in singular form."""
+    return {
+        _canonical_word(part)
+        for token in _TOKEN_RE.findall(text.lower())
+        for part in token.split("_")
+        if part
+    }
+
+
+def _phrase_parts(text: str) -> set[str]:
+    """Extract phrase components, excluding aggregation wrappers."""
+    cleaned = re.sub(
+        r"\b(sum|avg|average|count|min|max)\s*\(",
+        "",
+        text.lower(),
+    ).replace(")", "")
+    return _identifier_parts(cleaned)
+
+
 class HybridSchemaLinker:
     """Links natural-language questions to verified catalog objects using hybrid RRF ranking."""
 
@@ -250,17 +281,38 @@ class HybridSchemaLinker:
         analysis: NLUAnalysis,
     ) -> list[LinkedCandidate]:
         scored: list[LinkedCandidate] = []
-        business_tokens: set[str] = set()
-        for ent in analysis.business_entities:
-            business_tokens.update(_normalize_tokens(ent))
 
+        query_parts = {
+            _canonical_word(token)
+            for token in q_tokens
+        }
+
+        business_parts: set[str] = set()
+        for ent in analysis.business_entities:
+            business_parts.update(_identifier_parts(ent))
+
+        # Identify explicitly requested tables using complete names
+        # or complete synonym phrases.
         explicit_tables: set[str] = set()
+
         for tbl in catalog.tables:
-            tbl_name_tokens = _normalize_tokens(tbl.table_name)
-            syn_tokens = set()
-            for syn in tbl.synonyms:
-                syn_tokens.update(_normalize_tokens(syn))
-            if (tbl_name_tokens & q_tokens) or (syn_tokens & q_tokens) or (tbl_name_tokens & business_tokens):
+            name_parts = _identifier_parts(tbl.table_name)
+
+            name_match = (
+                bool(name_parts)
+                and name_parts.issubset(query_parts | business_parts)
+            )
+
+            synonym_match = any(
+                bool(syn_parts)
+                and syn_parts.issubset(query_parts)
+                for syn_parts in (
+                    _identifier_parts(syn)
+                    for syn in tbl.synonyms
+                )
+            )
+
+            if name_match or synonym_match:
                 explicit_tables.add(tbl.qualified_name.lower())
 
         explicit_table_columns = {
@@ -270,15 +322,55 @@ class HybridSchemaLinker:
             for col in tbl.columns
         }
 
+        # Find qualified metric phrases with exact physical column matches.
+        matched_metric_columns: set[frozenset[str]] = set()
+
+        for metric in analysis.metrics:
+            metric_parts = _phrase_parts(metric)
+
+            if len(metric_parts) < 2:
+                continue
+
+            for tbl in catalog.tables:
+                for col in tbl.columns:
+                    if _identifier_parts(col.name) == metric_parts:
+                        matched_metric_columns.add(
+                            frozenset(metric_parts)
+                        )
+
+        matched_metric_heads = set().union(
+            *matched_metric_columns
+        ) if matched_metric_columns else set()
+
         for tbl in catalog.tables:
-            table_text = " ".join([tbl.table_name, tbl.description, *tbl.synonyms])
+            table_text = " ".join(
+                [tbl.table_name, tbl.description, *tbl.synonyms]
+            )
+
             t_score = _overlap_score(q_tokens, table_text)
             tbl_name_tokens = _normalize_tokens(tbl.table_name)
-            is_explicit_table = tbl.qualified_name.lower() in explicit_tables
-            if tbl_name_tokens & q_tokens:
-                t_score = max(t_score, 0.72)
-            if tbl_name_tokens & business_tokens:
+            tbl_name_parts = _identifier_parts(tbl.table_name)
+
+            is_explicit_table = (
+                tbl.qualified_name.lower() in explicit_tables
+            )
+
+            # A partial match must not promote compound table names.
+            partial_compound_match = (
+                len(tbl_name_parts) > 1
+                and bool(tbl_name_parts & query_parts)
+                and not tbl_name_parts.issubset(
+                    query_parts | business_parts
+                )
+            )
+
+            if partial_compound_match and not is_explicit_table:
+                t_score = 0.0
+            elif is_explicit_table:
                 t_score = max(t_score, 0.85)
+            elif tbl_name_tokens & q_tokens:
+                t_score = max(t_score, 0.72)
+
             if t_score >= 0.45:
                 scored.append(
                     LinkedCandidate(
@@ -292,8 +384,6 @@ class HybridSchemaLinker:
                 )
 
             for col in tbl.columns:
-                # If an explicitly named table owns this column, do not
-                # create competing matches on unrelated tables.
                 if (
                     explicit_tables
                     and not is_explicit_table
@@ -302,25 +392,42 @@ class HybridSchemaLinker:
                     continue
 
                 col_tokens = _normalize_tokens(col.name)
+                col_parts = _identifier_parts(col.name)
+
                 if not (col_tokens & q_tokens) and not any(
-                    _normalize_tokens(s) & q_tokens for s in col.synonyms
+                    _normalize_tokens(s) & q_tokens
+                    for s in col.synonyms
                 ):
                     continue
-                # Avoid matching ultra-generic 'id' / 'name' unless explicitly paired or high overlap
-                if col.name.lower() in {"id", "name", "type"} and len(col_tokens & q_tokens) == 1:
+
+                if (
+                    col.name.lower() in {"id", "name", "type"}
+                    and len(col_tokens & q_tokens) == 1
+                ):
                     c_score = 0.42
                 else:
-                    c_score = _overlap_score(q_tokens, " ".join([col.name, *col.synonyms]))
-                    # Boost exact multi-token column name hits (e.g. account_type, credit_score)
+                    c_score = _overlap_score(
+                        q_tokens,
+                        " ".join([col.name, *col.synonyms]),
+                    )
+
                     if col_tokens and col_tokens.issubset(q_tokens):
                         c_score = max(c_score, 0.90)
 
-                # Contextual owning-table ranking: boost columns on explicitly referenced
-                # business-entity tables and penalize duplicate matches on unmentioned tables.
                 if is_explicit_table:
                     c_score = min(0.99, c_score + 0.08)
                 elif explicit_tables:
                     c_score = max(0.35, c_score - 0.22)
+
+                # Suppress generic columns when a qualified metric
+                # has an exact matching physical column elsewhere.
+                if (
+                    matched_metric_heads
+                    and col_parts & matched_metric_heads
+                    and col_parts not in matched_metric_columns
+                    and not is_explicit_table
+                ):
+                    continue
 
                 if c_score >= 0.45:
                     scored.append(
@@ -335,7 +442,11 @@ class HybridSchemaLinker:
                         )
                     )
 
-        scored.sort(key=lambda c: c.confidence, reverse=True)
+        scored.sort(
+            key=lambda c: c.confidence,
+            reverse=True,
+        )
+
         return scored
 
     @staticmethod
@@ -494,7 +605,29 @@ def find_fk_join_paths(linked_tables: list[str], catalog: MetadataCatalog, *, ma
     anchor = targets[0]
     for goal in targets[1:]:
         pair = (min(anchor, goal), max(anchor, goal))
-        if pair in connected_pairs or anchor == goal or anchor not in adj or goal not in adj:
+
+        # Do not add an alternative BFS route when another linked table
+        # already connects the anchor and goal through direct FK edges.
+        connected_through_linked_table = any(
+            intermediate not in {anchor, goal}
+            and (
+                min(anchor, intermediate),
+                max(anchor, intermediate),
+            ) in connected_pairs
+            and (
+                min(intermediate, goal),
+                max(intermediate, goal),
+            ) in connected_pairs
+            for intermediate in targets
+        )
+
+        if (
+            pair in connected_pairs
+            or connected_through_linked_table
+            or anchor == goal
+            or anchor not in adj
+            or goal not in adj
+        ):
             continue
         queue: deque[tuple[str, list[str]]] = deque([(anchor, [])])
         visited: set[str] = {anchor}
