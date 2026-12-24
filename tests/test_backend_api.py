@@ -332,3 +332,63 @@ def test_backend_rejects_empty_clarification_and_relinks_with_valid_clarificatio
 
     assert ok.status_code == 200
     assert ok.json()["status"] == "sql_ready"
+
+
+def test_backend_caches_pipeline_and_local_embedder_prefers_local_cache(monkeypatch, tmp_path) -> None:
+    import backend.main as backend_mod
+    from nl2sql.providers.local_embedding import SentenceTransformerEmbeddingProvider
+
+    llm_calls = 0
+    emb_calls = 0
+    llm_payload = json.dumps(
+        {
+            "sql": "SELECT a.account_type, COUNT(*) AS cnt FROM public.accounts a WHERE a.status = :status GROUP BY a.account_type LIMIT 20",
+            "parameters": [{"name": "status", "value": "Active", "data_type": "text"}],
+            "referenced_tables": ["public.accounts"],
+            "referenced_columns": ["public.accounts.account_type", "public.accounts.status"],
+            "explanation": {"summary": "Count active accounts by type."},
+        }
+    )
+
+    def fake_create_llm(_cfg):
+        nonlocal llm_calls
+        llm_calls += 1
+        return MockLLMProvider(responses=[llm_payload, llm_payload])
+
+    def fake_create_emb(_cfg):
+        nonlocal emb_calls
+        emb_calls += 1
+        return HashEmbeddingProvider(dimensions=128)
+
+    monkeypatch.setattr(backend_mod, "create_llm_provider", fake_create_llm)
+    monkeypatch.setattr(backend_mod, "create_embedding_provider", fake_create_emb)
+
+    app = create_app(
+        settings=NL2SQLSettings(app_db_dsn="", environment="development", require_persistence=False),
+        schema_linker=HybridSchemaLinker(),
+        catalog_provider=lambda cid: make_banking_catalog(),
+    )
+    c = TestClient(app)
+    hdr = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'user_id': 'alice', 'roles': ['analyst']}).json()['access_token']}"}
+    r1 = c.post("/api/v1/queries/submit", json={"question": "Count Active accounts", "connection_id": "conn-pg-banking", "skip_ambiguity_check": True}, headers=hdr)
+    r2 = c.post("/api/v1/queries/submit", json={"question": "Count Active accounts", "connection_id": "conn-pg-banking", "skip_ambiguity_check": True}, headers=hdr)
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert emb_calls == 1
+    assert llm_calls == 1
+
+    # Verify _load_model checks local_files_only=True first when cache_dir exists
+    seen_flags: list[bool] = []
+
+    class DummyST:
+        def __init__(self, model_id, device="cpu", cache_folder=None, local_files_only=False):
+            seen_flags.append(local_files_only)
+
+    SentenceTransformerEmbeddingProvider._load_model(
+        DummyST,
+        model_id="intfloat/e5-small-v2",
+        device="cpu",
+        cache_dir=str(tmp_path),
+        local_files_only=False,
+    )
+    assert seen_flags == [True]

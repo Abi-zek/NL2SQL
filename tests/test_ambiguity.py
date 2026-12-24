@@ -180,6 +180,79 @@ def test_cross_table_duplicate_column_resolved_by_owning_entity_without_clarific
     assert any(len(q.options) >= 2 for q in amb_questions)
 
 
+
+def test_possessive_pronoun_attribute_ownership_resolves_state_to_customers() -> None:
+    from nl2sql.linking import HybridSchemaLinker
+    from nl2sql.nlu import NLUExtractor
+
+    question = (
+        "Find customers who have accounts in every branch in their state, "
+        "but do not have any account with a closed status."
+    )
+    catalog = MetadataCatalog(
+        connection_id="ownership-regression",
+        database_name="bankcorp",
+        metadata_version="v1",
+        tables=[
+            TableMetadata(
+                table_name="customers",
+                columns=[
+                    ColumnMetadata(name="customer_id", data_type="integer"),
+                    ColumnMetadata(name="state", data_type="text"),
+                ],
+            ),
+            TableMetadata(
+                table_name="branches",
+                columns=[
+                    ColumnMetadata(name="branch_id", data_type="integer"),
+                    ColumnMetadata(name="state", data_type="text"),
+                ],
+            ),
+            TableMetadata(
+                table_name="accounts",
+                columns=[
+                    ColumnMetadata(name="account_id", data_type="integer"),
+                    ColumnMetadata(name="customer_id", data_type="integer"),
+                    ColumnMetadata(name="branch_id", data_type="integer"),
+                    ColumnMetadata(name="status", data_type="text"),
+                ],
+            ),
+        ],
+    )
+    nlu = NLUExtractor().extract(question)
+    linking = HybridSchemaLinker().link(question, catalog)
+    retrieved = RetrievedContext(
+        connection_id=catalog.connection_id,
+        metadata_version=catalog.metadata_version,
+    )
+
+    state_candidates = [
+        candidate
+        for candidate in linking.linked_candidates
+        if candidate.entity_text.lower() == "state"
+    ]
+    assert {
+        f"{candidate.schema_name}.{candidate.table_name}.{candidate.column_name}"
+        for candidate in state_candidates
+    } == {"public.customers.state", "public.branches.state"}
+
+    assert [
+        (hint.attribute, hint.owner)
+        for hint in nlu.ownership_hints
+    ] == [("state", "customers")]
+
+    issues, questions = AmbiguityDetector().detect(
+        question,
+        catalog,
+        linking,
+        retrieved,
+        nlu_analysis=nlu,
+    )
+
+    assert not any(issue.term == "state" for issue in issues)
+    assert not any(question.term == "state" for question in questions)
+
+
 def test_clarification_scoping_only_resolves_answered_term() -> None:
     catalog = make_sample_catalog()
     linking = make_sample_linking_result().model_copy(
@@ -489,3 +562,30 @@ def test_resolved_column_issue_does_not_repeat_on_second_detection() -> None:
 
     assert issues == []
     assert questions == []
+
+def test_negative_existence_prompt_preserves_complete_entity_scope() -> None:
+    from nl2sql.prompts.builder import PromptBuilder
+
+    catalog = make_sample_catalog()
+    linking = make_sample_linking_result()
+    retrieved = RetrievedContext(
+        connection_id=catalog.connection_id,
+        metadata_version="v1.0",
+    )
+
+    question = "Show entities that have no prohibited related records."
+    builder = PromptBuilder()
+
+    generation = builder.build_generation_messages(
+        question, catalog, linking, retrieved
+    )
+    correction = builder.build_correction_messages(
+        question, "SELECT 1", [], catalog, linking, retrieved
+    )
+
+    for messages in (generation, correction):
+        system = messages[0]["content"].lower()
+        assert "complete related-record set" in system
+        assert "negative-existence conditions" in system
+        assert "outer join" in system
+

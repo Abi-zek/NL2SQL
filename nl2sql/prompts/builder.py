@@ -132,6 +132,18 @@ class PromptBuilder:
             if vals:
                 lines.append(f"- {title}: {', '.join(vals)}")
 
+        if nlu_analysis is not None and nlu_analysis.universal_constraints:
+            lines.append(
+                "- Universal Constraints (must hold for every matching value): "
+                + ", ".join(nlu_analysis.universal_constraints)
+            )
+
+        if nlu_analysis is not None and nlu_analysis.negative_existence_constraints:
+            lines.append(
+                "- Negative Existence Constraints (no matching row may exist): "
+                + ", ".join(nlu_analysis.negative_existence_constraints)
+            )
+
         if nlu_analysis is not None and nlu_analysis.explicit_requirements:
             lines.append(f"- Explicit Requirements: {', '.join(nlu_analysis.explicit_requirements)}")
 
@@ -250,9 +262,18 @@ class PromptBuilder:
         system = (
             "You are an enterprise NL2SQL generator. Follow every rule strictly:\n"
             "1. Generate ONLY a single read-only SELECT (or WITH ... SELECT) statement.\n"
-            "2. Never invent tables, columns, or relationships. Only reference tables listed as "
-            "'Table:' entries in VERIFIED TABLES & COLUMNS (ignore Foreign Keys pointing to unlisted "
-            "tables unless that target table is also in VERIFIED TABLES & COLUMNS).\n"
+            "2. Preserve all filters, aggregations, grouping, sorting, limits, time constraints, "
+            "universal constraints, and negative-existence constraints from the original User Question "
+            "and STRUCTURED NLU ENTITIES & CONSTRAINTS. Never drop or weaken a universal condition; "
+            "retain its relational-division semantics, preferably with double-correlated NOT EXISTS. "
+            "Retain each negative-existence condition as its own correlated NOT EXISTS, not as a simple "
+            "inequality filter. Determine the correct scope of every negative-existence condition from "
+            "the entity described in the user's question. When the condition applies to an entity "
+            "across all its related records, correlate NOT EXISTS to that entity and traverse the "
+            "verified relationships to search the complete related-record set. Do not restrict the "
+            "exclusion check to only related rows selected by another outer JOIN, filter, or eligibility "
+            "condition. Keep eligibility conditions and negative-existence conditions logically "
+            "independent unless the question explicitly scopes them together.\n"
             "3. Use ONLY the minimal tables needed to answer the question (prefer tables in "
             "LINKED ENTITIES and VERIFIED JOIN PATHS; do not add unnecessary JOINs) and use "
             "schema-qualified table names (e.g., schema.table) with explicit JOIN ... ON conditions.\n"
@@ -262,8 +283,26 @@ class PromptBuilder:
             "using :param_name placeholders (never inline string literals like 'Active' or 'EMEA') "
             "and declare each in `parameters`. Domain flags from BUSINESS DEFINITIONS & GLOSSARY "
             "(e.g., is_fraud = 1) may stay as defined. If no filter parameters exist, set `parameters` to [].\n"
-            f"6. {dialect_rule}\n"
-            "7. Return ONLY raw JSON matching this exact schema (no extra commentary):\n"
+            "6. Preserve every semantic constraint in the User Question and STRUCTURED NLU ENTITIES & "
+            "CONSTRAINTS. Do not silently omit, weaken, or reinterpret universal or negative-existence conditions.\n"
+            "7. Translate universal quantification (for example, 'at every branch') using relational "
+            "division semantics. Prefer double-correlated NOT EXISTS: select the qualifying entity only "
+            "when no required value exists for which a matching related row is absent. Do not substitute "
+            "GROUP BY/HAVING counts unless they are provably equivalent, including duplicate and empty-set behavior.\n"
+            "8. Translate negative-existence wording (for example, 'never made a failed transaction' or "
+            "'has no failed transactions') using a separate correlated NOT EXISTS over the prohibited "
+            "related rows. Do not replace this with status <> 'failed', because that can retain entities "
+            "that also have failed rows. Keep universal and negative-existence conditions logically separate "
+            "and correlate each to the correct entity using verified relationships only.\n"
+            "Determine the correct scope of every negative-existence condition from the "
+            "entity described in the user's question. When the condition applies to an entity "
+            "across all its related records, correlate NOT EXISTS to that entity and traverse "
+            "the verified relationships to search the complete related-record set. Do not "
+            "restrict the exclusion check to only related rows selected by another outer JOIN, "
+            "filter, or eligibility condition. Keep eligibility conditions and negative-existence "
+            "conditions logically independent unless the question explicitly scopes them together.\n"
+            f"9. {dialect_rule}\n"
+            "10. Return ONLY raw JSON matching this exact schema (no extra commentary):\n"
             "{\n"
             '  "sql": "SELECT g.region_name, SUM(s.net_sales_amount) AS total_revenue FROM public.fact_sales s JOIN public.dim_geography g ON s.region_id = g.region_id WHERE g.region_name = :region_name GROUP BY g.region_name",\n'
             '  "parameters": [{"name": "region_name", "value": "EMEA", "data_type": "text"}],\n'
@@ -322,8 +361,18 @@ class PromptBuilder:
             "Fix ALL listed issues while preserving the user's intent:\n"
             "1. Use ONLY verified tables and columns listed in VERIFIED TABLES & COLUMNS; remove any "
             "unnecessary JOINs to tables not needed for the query.\n"
-            "2. Preserve all filters, aggregations, grouping, sorting, limits, and time constraints "
-            "from the original User Question and STRUCTURED NLU ENTITIES & CONSTRAINTS.\n"
+            "2. Preserve all filters, aggregations, grouping, sorting, limits, time constraints, "
+            "universal constraints, and negative-existence constraints from the original User Question "
+            "and STRUCTURED NLU ENTITIES & CONSTRAINTS. Never drop or weaken a universal condition; "
+            "retain its relational-division semantics, preferably with double-correlated NOT EXISTS. "
+            "Retain each negative-existence condition as its own correlated NOT EXISTS, not as a simple "
+            "inequality filter. Determine the correct scope of every negative-existence condition from "
+            "the entity described in the user's question. When the condition applies to an entity "
+            "across all its related records, correlate NOT EXISTS to that entity and traverse the "
+            "verified relationships to search the complete related-record set. Do not restrict the "
+            "exclusion check to only related rows selected by another outer JOIN, filter, or eligibility "
+            "condition. Keep eligibility conditions and negative-existence conditions logically "
+            "independent unless the question explicitly scopes them together.\n"
             "3. Check every table alias (e.g., if `l` aliases `public.loans`, use `l.loan_type`, "
             "never `lp.loan_type`). Follow any column-location hints in VERIFICATION ERRORS.\n"
             "4. Generate a single read-only SELECT/WITH query using :param_name placeholders for "

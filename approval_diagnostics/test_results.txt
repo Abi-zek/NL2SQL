@@ -1,0 +1,135 @@
+﻿
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:18:class 
+ApprovalEnvelopeVerifierTest {
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:22:    private final 
+ApprovalEnvelopeVerifier verifier = new ApprovalEnvelopeVerifier(mapper, SECRET);
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:37:        String token 
+= signClaims(Map.of(
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:38:                
+"approval_id", "app-1",
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:48:                
+base.approvalId(), base.queryVersionId(), base.sql(), base.dialect(), base.parameters(),
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:50:                
+base.maxRows(), base.timeoutMs(), token
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:56:                
+valid.approvalId(), valid.queryVersionId(),
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:60:                
+valid.maxRows(), valid.timeoutMs(), valid.token()
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:64:        // Replay of 
+already-consumed approvalId must fail
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:73:                
+valid.maxRows(), valid.timeoutMs(), valid.token()
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:77:        // Expired 
+token must fail
+tests\test_backend_api.py:1:"""End-to-end FastAPI orchestrator tests covering auth, RBAC, validation, approval, 
+replay, and execution."""
+tests\test_backend_api.py:69:    bearer = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+tests\test_backend_api.py:86:    approval = app_resp.json()
+tests\test_backend_api.py:92:            "approval_id": approval["approval_id"],
+tests\test_backend_api.py:93:            "token": approval["token"],
+tests\test_backend_api.py:103:    # 5. Replay same approval -> 403 Forbidden
+tests\test_backend_api.py:107:            "approval_id": approval["approval_id"],
+tests\test_backend_api.py:108:            "token": approval["token"],
+tests\test_backend_api.py:159:    token = pii_client.post("/api/v1/auth/login", json={"user_id": "alice", "roles": 
+["analyst"]}).json()["access_token"]
+tests\test_backend_api.py:163:        headers={"Authorization": f"Bearer {token}"},
+tests\test_backend_api.py:177:    alice_tok = client.post("/api/v1/auth/login", json={"user_id": "alice", "roles": 
+["analyst"]}).json()["access_token"]
+tests\test_backend_api.py:178:    bob_tok = client.post("/api/v1/auth/login", json={"user_id": "bob", "roles": 
+["analyst"]}).json()["access_token"]
+tests\test_backend_api.py:210:def test_backend_logs_fail_on_java_403_and_does_not_restore_consumed_approval() -> None:
+tests\test_backend_api.py:234:        raise HTTPException(status_code=403, detail='{"error":"Invalid internal service 
+token."}')
+tests\test_backend_api.py:245:    hdr = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'user_id': 
+'alice', 'roles': ['analyst']}).json()['access_token']}"}
+tests\test_backend_api.py:253:            "approval_id": app_data["approval_id"],
+tests\test_backend_api.py:254:            "token": app_data["token"],
+tests\test_backend_api.py:265:    # Second attempt still blocked as replay (consumed approval is NOT restored)
+tests\test_backend_api.py:269:            "approval_id": app_data["approval_id"],
+tests\test_backend_api.py:270:            "token": app_data["token"],
+tests\test_enterprise_security.py:1:"""Security, RBAC, independent execution validation, cryptographic approval, and 
+audit tests."""
+tests\test_enterprise_security.py:8:from nl2sql.approval import ApprovalError, ApprovalService, ApprovalState
+tests\test_enterprise_security.py:84:def test_approval_service_enforces_hash_binding_single_use_and_expiry() -> None:
+tests\test_enterprise_security.py:86:    svc = ApprovalService(signing_secret="test-signing-secret-32-chars-min!!", 
+ttl_seconds=120, audit_logger=audit)
+tests\test_enterprise_security.py:104:    with pytest.raises(ApprovalError):
+tests\test_enterprise_security.py:108:    record, token = svc.approve(qv.query_version_id, user=user, now=t0)
+tests\test_enterprise_security.py:109:    assert record.state == ApprovalState.ACTIVE
+tests\test_enterprise_security.py:111:    # Tampered parameter invalidates approval
+tests\test_enterprise_security.py:112:    with pytest.raises(ApprovalError):
+tests\test_enterprise_security.py:114:            approval_id=record.approval_id,
+tests\test_enterprise_security.py:115:            token=token,
+tests\test_enterprise_security.py:123:    # Fresh approval for valid execution succeeds once and blocks replay
+tests\test_enterprise_security.py:124:    record2, token2 = svc.approve(qv.query_version_id, user=user, now=t0)
+tests\test_enterprise_security.py:126:        approval_id=record2.approval_id,
+tests\test_enterprise_security.py:127:        token=token2,
+tests\test_enterprise_security.py:135:    with pytest.raises(ApprovalError, match="replay"):
+tests\test_enterprise_security.py:137:            approval_id=record2.approval_id,
+tests\test_enterprise_security.py:138:            token=token2,
+tests\test_enterprise_security.py:145:    # Expired approval is rejected
+tests\test_enterprise_security.py:146:    record3, token3 = svc.approve(qv.query_version_id, user=user, now=t0)
+tests\test_enterprise_security.py:147:    with pytest.raises(ApprovalError, match="expired"):
+tests\test_enterprise_security.py:149:            approval_id=record3.approval_id,
+tests\test_enterprise_security.py:150:            token=token3,
+tests\test_enterprise_security.py:170:def 
+test_approval_service_blocks_concurrent_replay_wrong_session_connection_and_altered_sql() -> None:
+tests\test_enterprise_security.py:173:    svc = ApprovalService(signing_secret="test-signing-secret-32-chars-min!!", 
+ttl_seconds=120)
+tests\test_enterprise_security.py:190:    with pytest.raises(ApprovalError, match="session"):
+tests\test_enterprise_security.py:192:            approval_id=rec.approval_id,
+tests\test_enterprise_security.py:193:            token=tok,
+tests\test_enterprise_security.py:199:    # Wrong connection rejected & invalidates approval
+tests\test_enterprise_security.py:200:    with pytest.raises(ApprovalError, match="Connection"):
+tests\test_enterprise_security.py:202:            approval_id=rec.approval_id,
+tests\test_enterprise_security.py:203:            token=tok,
+tests\test_enterprise_security.py:211:    with pytest.raises(ApprovalError, match="hash"):
+tests\test_enterprise_security.py:213:            approval_id=rec2.approval_id,
+tests\test_enterprise_security.py:214:            token=tok2,
+tests\test_enterprise_security.py:227:                approval_id=rec3.approval_id,
+tests\test_enterprise_security.py:228:                token=tok3,
+tests\test_enterprise_security.py:234:        except ApprovalError:
+tests\test_graph_integration.py:93:                    "approvalStatus": "SYSTEM",
+tests\test_graph_integration.py:111:                    "approvalStatus": "APPROVED",
+tests\test_graph_integration.py:129:                    "approvalStatus": "SYSTEM",
+tests\test_graph_integration.py:141:    assert deduped[0].approval_status == "APPROVED"
+tests\test_live_stack.py:106:        llm_max_tokens=768,
+tests\test_live_stack.py:114:        max_tokens=16,
+tests\test_metadata_client.py:151:        assert request.headers.get("X-Internal-Service-Token") == "secret-tok"
+tests\test_metadata_client.py:169:    client = MetadataServiceClient("http://metadata.local:8080", 
+internal_token="secret-tok", client=http_client)
+tests\test_ollama_native_api.py:42:            max_tokens=128,
+tests\test_ollama_native_api.py:51:            max_tokens=512,
+tests\test_ollama_native_api.py:68:    assert response.prompt_tokens == 23
+tests\test_ollama_native_api.py:69:    assert response.completion_tokens == 7
+tests\test_ollama_native_api.py:133:                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+tests\test_ollama_native_api.py:152:    assert payload["max_tokens"] == 1024
+tests\test_ollama_native_api.py:155:    assert response.prompt_tokens == 3
+tests\test_ollama_native_api.py:156:    assert response.completion_tokens == 2
+tests\test_pipeline.py:160:                "usage": {"prompt_tokens": 120, "completion_tokens": 45},
+tests\test_pipeline.py:202:    assert second.trace.prompt_tokens == 120
+tests\test_postgres_persistence.py:14:from nl2sql.db import PostgresApprovalStore, PostgresAuditLogger, 
+PostgresRBACRepository
+tests\test_postgres_persistence.py:37:    internal_token = os.getenv("NL2SQL_METADATA_SERVICE_TOKEN", 
+cfg.metadata_service_token)
+tests\test_postgres_persistence.py:39:        os.getenv("NL2SQL_APPROVAL_SIGNING_SECRET")
+tests\test_postgres_persistence.py:40:        or cfg.approval_signing_secret
+tests\test_postgres_persistence.py:90:        metadata_service_token=internal_token,
+tests\test_postgres_persistence.py:91:        approval_signing_secret=signing_secret,
+tests\test_postgres_persistence.py:118:def test_postgres_persistence_rbac_approvals_and_audit() -> None:
+tests\test_postgres_persistence.py:119:    """Verifies durable PostgreSQL persistence in nl2sql_app (auth, 
+query_versions, atomic approvals, audit)."""
+tests\test_postgres_persistence.py:136:    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+tests\test_postgres_persistence.py:147:    assert PostgresApprovalStore(dsn).get_query_version(qv_id) is not None
+tests\test_postgres_persistence.py:151:    approval = app_resp.json()
+tests\test_postgres_persistence.py:156:            "approval_id": approval["approval_id"],
+tests\test_postgres_persistence.py:157:            "token": approval["token"],
+tests\test_postgres_persistence.py:170:            "approval_id": approval["approval_id"],
+tests\test_postgres_persistence.py:171:            "token": approval["token"],
+tests\test_postgres_persistence.py:192:    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+tests\test_postgres_persistence.py:199:    approval = client.post(f"/api/v1/queries/{qv_id}/approve", 
+headers=headers).json()
+tests\test_postgres_persistence.py:203:            "approval_id": approval["approval_id"],
+tests\test_postgres_persistence.py:204:            "token": approval["token"],
+
+

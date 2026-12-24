@@ -82,17 +82,32 @@ class SentenceTransformerEmbeddingProvider(EmbeddingProvider):
         cache_dir: str | None,
         local_files_only: bool,
     ) -> Any:
+        if local_files_only:
+            return cls(
+                model_id,
+                device=device,
+                cache_folder=cache_dir,
+                local_files_only=True,
+            )
+        # Try already-cached local weights first to avoid multi-minute HuggingFace Hub network timeouts.
+        if cache_dir and Path(cache_dir).exists():
+            try:
+                return cls(
+                    model_id,
+                    device=device,
+                    cache_folder=cache_dir,
+                    local_files_only=True,
+                )
+            except Exception:
+                pass
         try:
             return cls(
                 model_id,
                 device=device,
                 cache_folder=cache_dir,
-                local_files_only=local_files_only,
+                local_files_only=False,
             )
         except Exception:
-            if local_files_only:
-                raise
-            # Fall back to already-cached local weights when running offline/airgapped.
             return cls(
                 model_id,
                 device=device,

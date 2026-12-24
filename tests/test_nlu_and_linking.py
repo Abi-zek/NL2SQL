@@ -136,3 +136,55 @@ def test_contextual_disambiguation_resolves_customers_city_and_avoids_spurious_j
     linked_tables = {c.table_name for c in result.linked_candidates}
     assert linked_tables == {"customers"}
     assert result.kg_context.verified_join_paths == []
+
+def test_loan_query_links_only_relevant_tables_and_columns() -> None:
+    catalog = make_banking_catalog()
+    linker = HybridSchemaLinker()
+
+    question = (
+        "Give me the names of customers who have taken loans, "
+        "their loan amounts, interest rates, loan statuses, "
+        "and the branch responsible for their loans."
+    )
+
+    result = linker.link(question, catalog)
+
+    linked_tables = {
+        f"{c.schema_name}.{c.table_name}"
+        for c in result.linked_candidates
+    }
+
+    assert linked_tables == {
+        "public.customers",
+        "public.loans",
+        "public.branches",
+    }
+
+    linked_columns = {
+        f"{c.schema_name}.{c.table_name}.{c.column_name}"
+        for c in result.linked_candidates
+        if c.object_type == "column"
+    }
+
+    assert {
+        "public.customers.name",
+        "public.loans.loan_amount",
+        "public.loans.interest_rate",
+        "public.loans.status",
+        "public.branches.branch_name",
+    }.issubset(linked_columns)
+
+    assert "public.transactions.amount" not in linked_columns
+    assert "public.card_transactions.amount" not in linked_columns
+    assert "public.loan_payments.amount_paid" not in linked_columns
+
+    joins = result.kg_context.verified_join_paths
+
+    assert len(joins) == 2
+    assert all(
+        "public.loans.customer_id = public.customers.customer_id"
+        in join.join_conditions
+        or "public.loans.branch_id = public.branches.branch_id"
+        in join.join_conditions
+        for join in joins
+    )

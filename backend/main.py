@@ -1,7 +1,9 @@
 """Enterprise FastAPI orchestrator integrating NLU, Schema Linking, SQL Gen, Validation, RBAC, Approval, and Audit."""
 
 from __future__ import annotations
+import logging
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 import uuid
@@ -183,14 +185,32 @@ def create_app(
     linker = schema_linker or HybridSchemaLinker(nlu_extractor=nlu, metadata_client=metadata_client)
     clarification_lock = threading.Lock()
     clarification_sessions: dict[str, dict[str, Any]] = {}
+    pipeline_lock = threading.Lock()
+    cached_pipeline: NL2SQLPipeline | None = pipeline
+    perf_logger = logging.getLogger("nl2sql.perf")
 
     def get_pipeline() -> NL2SQLPipeline:
-        if pipeline is not None:
-            return pipeline
-        embedder = create_embedding_provider(cfg)
-        store = InMemoryVectorStore(dimensions=embedder.dimensions)
-        retriever = SemanticContextRetriever(embedder, store, default_top_k=cfg.retrieval_top_k)
-        return NL2SQLPipeline(llm_provider=create_llm_provider(cfg), retriever=retriever, settings=cfg)
+        nonlocal cached_pipeline
+        if cached_pipeline is not None:
+            return cached_pipeline
+        with pipeline_lock:
+            if cached_pipeline is None:
+                t_init = time.perf_counter()
+                embedder = create_embedding_provider(cfg)
+                store = InMemoryVectorStore(dimensions=embedder.dimensions)
+                retriever = SemanticContextRetriever(embedder, store, default_top_k=cfg.retrieval_top_k)
+                cached_pipeline = NL2SQLPipeline(
+                    llm_provider=create_llm_provider(cfg),
+                    retriever=retriever,
+                    settings=cfg,
+                )
+                perf_logger.info(
+                    "pipeline_initialized_ms=%.1f embedding_model=%s llm_model=%s",
+                    (time.perf_counter() - t_init) * 1000.0,
+                    cfg.embedding_model_id,
+                    cfg.resolved_model_id(),
+                )
+        return cached_pipeline
 
     def load_catalog(connection_id: str) -> MetadataCatalog:
         if catalog_provider is not None:
@@ -450,8 +470,10 @@ def create_app(
                 detail="Clarification answers require an active server-issued clarification_session_id.",
             )
 
+        t_submit_start = time.perf_counter()
         raw_catalog = load_catalog(req.connection_id)
         catalog = rbac.filter_catalog(user, raw_catalog)
+        t_catalog_ms = (time.perf_counter() - t_submit_start) * 1000.0
         if clar_session_id is not None and sess["metadata_version"] != catalog.metadata_version:
             with clarification_lock:
                 clarification_sessions.pop(clar_session_id, None)
@@ -468,11 +490,13 @@ def create_app(
             except Exception:
                 table_id_map = {}
 
+        t_link_start = time.perf_counter()
         base_linking = linker.link(
             effective_question,
             catalog,
             table_name_to_id=table_id_map or None,
         )
+        t_link_ms = (time.perf_counter() - t_link_start) * 1000.0
 
         resolved_clarifications = []
         combined_answers: list[ClarificationAnswer] = []
@@ -502,7 +526,17 @@ def create_app(
             few_shot_examples=req.few_shot_examples,
             skip_ambiguity_check=req.skip_ambiguity_check,
         )
+        t_pipe_start = time.perf_counter()
         resp = get_pipeline().run(nl2sql_req)
+        t_pipe_ms = (time.perf_counter() - t_pipe_start) * 1000.0
+        perf_logger.info(
+            "submit_query_timing status=%s catalog_ms=%.1f link_ms=%.1f pipeline_ms=%.1f total_ms=%.1f",
+            resp.status.value,
+            t_catalog_ms,
+            t_link_ms,
+            t_pipe_ms,
+            (time.perf_counter() - t_submit_start) * 1000.0,
+        )
 
         if resp.status == PipelineStatus.NEEDS_CLARIFICATION:
             if clar_session_id is not None:

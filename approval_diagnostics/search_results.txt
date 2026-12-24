@@ -1,0 +1,77 @@
+﻿
+backend\main.py:153:        if not cfg.approval_signing_secret.strip() or len(cfg.approval_signing_secret.strip()) < 
+16:
+backend\main.py:154:            raise RuntimeError("Production mode requires NL2SQL_APPROVAL_SIGNING_SECRET (>=16 
+chars).")
+backend\main.py:159:    signing_secret = cfg.approval_signing_secret or "dev-only-approval-secret-override-32bytes!"
+backend\main.py:162:        signing_secret=signing_secret,
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:36:    private final String 
+signingSecret;
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:41:            
+@Value("${nl2sql.approval.signing-secret:}") String signingSecret
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:44:        
+this.signingSecret = signingSecret == null ? "" : signingSecret;
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:52:        if 
+(signingSecret.length() < 16) {
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:53:            throw new 
+SecurityException("Execution signing secret is not configured.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:56:            throw new 
+SecurityException("Missing approval token.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:65:            throw new 
+SecurityException("Malformed approval token.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:70:        byte[] 
+expectedSig = hmacSha256(b64Body.getBytes(StandardCharsets.US_ASCII));
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:75:            throw new 
+SecurityException("Invalid approval token signature encoding.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:78:            throw new 
+SecurityException("Approval token signature mismatch.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:86:            throw new 
+SecurityException("Failed to decode approval token claims.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:91:            throw new 
+SecurityException("Approval token has expired.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:112:            throw new 
+SecurityException("Approval token replay detected at execution boundary.");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:179:            throw new 
+SecurityException("Approval token claim mismatch for " + key);
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:183:    private byte[] 
+hmacSha256(byte[] data) {
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:185:            Mac mac = 
+Mac.getInstance("HmacSHA256");
+metadata-service\src\main\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifier.java:186:            
+mac.init(new SecretKeySpec(signingSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:20:    private static 
+final String SECRET = "test-signing-secret-32-chars-min!!";
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:101:        Mac mac = 
+Mac.getInstance("HmacSHA256");
+metadata-service\src\test\java\com\nl2sql\metadata\execution\ApprovalEnvelopeVerifierTest.java:102:        
+mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+nl2sql\approval\service.py:126:        signing_secret: str,
+nl2sql\approval\service.py:131:        if not signing_secret or len(signing_secret) < 16:
+nl2sql\approval\service.py:132:            raise ValueError("ApprovalService requires a signing_secret of at least 16 
+characters.")
+nl2sql\approval\service.py:133:        self._secret = signing_secret.encode("utf-8")
+nl2sql\approval\service.py:347:            claims = self._decode_and_verify_token_claims(token)
+nl2sql\approval\service.py:349:                raise ApprovalError("Approval token does not match approval_id.")
+nl2sql\approval\service.py:373:            if not self._verify_token(token, record):
+nl2sql\approval\service.py:398:                if not self._verify_token(token, record):
+nl2sql\approval\service.py:436:    def _decode_and_verify_token_claims(self, token: str) -> dict[str, Any]:
+nl2sql\approval\service.py:439:            raise ApprovalError("Malformed approval token.")
+nl2sql\approval\service.py:441:        expected_sig = hmac.new(self._secret, b64_body.encode("ascii"), 
+hashlib.sha256).digest()
+nl2sql\approval\service.py:449:            raise ApprovalError("Failed to decode approval token.") from exc
+nl2sql\approval\service.py:463:        sig = hmac.new(self._secret, b64_body.encode("ascii"), hashlib.sha256).digest()
+nl2sql\approval\service.py:467:    def _verify_token(self, token: str, record: ApprovalRecord) -> bool:
+nl2sql\config.py:165:    approval_signing_secret: str = ""
+tests\test_enterprise_security.py:86:    svc = ApprovalService(signing_secret="test-signing-secret-32-chars-min!!", 
+ttl_seconds=120, audit_logger=audit)
+tests\test_enterprise_security.py:173:    svc = ApprovalService(signing_secret="test-signing-secret-32-chars-min!!", 
+ttl_seconds=120)
+tests\test_postgres_persistence.py:38:    signing_secret = (
+tests\test_postgres_persistence.py:39:        os.getenv("NL2SQL_APPROVAL_SIGNING_SECRET")
+tests\test_postgres_persistence.py:40:        or cfg.approval_signing_secret
+tests\test_postgres_persistence.py:41:        or "integ-test-signing-secret-32-chars!!"
+tests\test_postgres_persistence.py:91:        approval_signing_secret=signing_secret,
+tests\test_postgres_persistence.py:186:    reason="Set NL2SQL_RUN_JAVA_E2E=1 when metadata-service is started with 
+matching signing secret.",
+
+

@@ -62,6 +62,56 @@ def _tokens(text: str) -> set[str]:
     return out
 
 
+def _normalized_phrase_tokens(text: str) -> frozenset[str]:
+    normalized: set[str] = set()
+    for token in _tokens(text):
+        if token.endswith("ies") and len(token) > 4:
+            normalized.add(token[:-3] + "y")
+        elif token.endswith("es") and len(token) > 4:
+            normalized.add(token[:-2])
+        elif token.endswith("s") and len(token) > 3:
+            normalized.add(token[:-1])
+        else:
+            normalized.add(token)
+    return frozenset(normalized)
+
+
+def _explicit_table_keys(
+    catalog: MetadataCatalog,
+    nlu_analysis: NLUAnalysis | None,
+) -> set[str]:
+    if nlu_analysis is None:
+        return set()
+
+    mentions = [
+        *nlu_analysis.business_entities,
+        *(
+            entity.text
+            for entity in nlu_analysis.entities
+            if entity.entity_type == "table"
+        ),
+    ]
+
+    mention_keys = {
+        _normalized_phrase_tokens(mention)
+        for mention in mentions
+        if _normalized_phrase_tokens(mention)
+    }
+
+    explicit: set[str] = set()
+    for table in catalog.tables:
+        names = [table.table_name, *table.synonyms]
+        if any(
+            _normalized_phrase_tokens(name) in mention_keys
+            for name in names
+        ):
+            explicit.add(
+                f"{table.schema_name.lower()}.{table.table_name.lower()}"
+            )
+
+    return explicit
+
+
 def _is_yes_no_allowed(question: ClarificationQuestion | None) -> bool:
     if question is None:
         return False
@@ -196,11 +246,7 @@ class AmbiguityDetector:
         table_lookup = catalog.table_lookup()
         updated_candidates = list(linking_result.linked_candidates)
         remaining_unresolved = list(linking_result.unresolved_terms)
-        explicit_tables = {
-            f"{c.schema_name.lower()}.{c.table_name.lower()}"
-            for c in linking_result.linked_candidates
-            if c.object_type == "table"
-        }
+        explicit_tables = _explicit_table_keys(catalog, nlu_analysis)
         resolved_records: list[ResolvedClarification] = []
         nlu_extractor = NLUExtractor()
 
@@ -561,6 +607,7 @@ class AmbiguityDetector:
         use_llm: bool = False,
     ) -> tuple[list[AmbiguityIssue], list[ClarificationQuestion]]:
         """Detect unresolved ambiguities using already-applied resolved_clarifications."""
+        nlu_analysis = nlu_analysis or NLUExtractor().extract(question)
         resolved_list = resolved_clarifications or []
         prior_q_by_key = {
             (q.ambiguity_type, q.term.strip().lower()): q
@@ -618,11 +665,7 @@ class AmbiguityDetector:
             )
 
         # 2. Competing candidates with close confidence after contextual ranking
-        explicit_tables = {
-            f"{c.schema_name.lower()}.{c.table_name.lower()}"
-            for c in linking_result.linked_candidates
-            if c.object_type == "table"
-        }
+        explicit_tables = _explicit_table_keys(catalog, nlu_analysis)
         by_term: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
         for cand in linking_result.linked_candidates:
             table_key = f"{cand.schema_name.lower()}.{cand.table_name.lower()}"
@@ -641,6 +684,55 @@ class AmbiguityDetector:
                 owned = [c for c in candidates if c[2] in explicit_tables]
                 if owned and len(owned) < len(candidates):
                     candidates = owned
+
+            # Apply grammatical attribute ownership only when the NLU hint,
+            # catalog metadata, and linked candidate all agree unambiguously.
+            if nlu_analysis is not None:
+                matching_hints = [
+                    hint
+                    for hint in nlu_analysis.ownership_hints
+                    if hint.attribute.strip().lower() == term_key
+                ]
+                if len(matching_hints) == 1:
+                    owner_text = matching_hints[0].owner.strip().lower()
+                    owner_tables = [
+                        table
+                        for table in catalog.tables
+                        if table.table_name.strip().lower() == owner_text
+                        or any(
+                            synonym.strip().lower() == owner_text
+                            for synonym in table.synonyms
+                        )
+                    ]
+                    if len(owner_tables) == 1:
+                        owner_table = owner_tables[0]
+                        attribute_columns = [
+                            column
+                            for column in owner_table.columns
+                            if column.name.strip().lower() == term_key
+                            or any(
+                                synonym.strip().lower() == term_key
+                                for synonym in column.synonyms
+                            )
+                        ]
+                        if len(attribute_columns) == 1:
+                            owner_table_key = (
+                                f"{owner_table.schema_name.lower()}."
+                                f"{owner_table.table_name.lower()}"
+                            )
+                            owner_column_target = (
+                                f"{owner_table.schema_name}."
+                                f"{owner_table.table_name}."
+                                f"{attribute_columns[0].name}"
+                            ).lower()
+                            ownership_candidates = [
+                                candidate
+                                for candidate in candidates
+                                if candidate[2] == owner_table_key
+                                and candidate[0].lower() == owner_column_target
+                            ]
+                            if ownership_candidates:
+                                candidates = ownership_candidates
 
             sorted_cands = sorted(candidates, key=lambda x: x[1], reverse=True)
             top_target, top_conf, _ = sorted_cands[0]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 import httpx
@@ -9,6 +10,8 @@ import numpy as np
 
 from nl2sql.config import EmbeddingPrefixMode
 from nl2sql.providers.base import ChatMessage, EmbeddingProvider, LLMProvider, LLMResponse
+
+logger = logging.getLogger(__name__)
 
 
 def _l2_normalize(vector: list[float]) -> list[float]:
@@ -108,8 +111,23 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         choices = data.get("choices") or []
         if not choices:
             raise ValueError(f"LLM endpoint returned no choices: {data}")
-        content = choices[0].get("message", {}).get("content", "")
+        message = choices[0].get("message") or {}
+        content = message.get("content", "")
         usage = data.get("usage") or {}
+
+        logger.warning(
+            "LLM response metadata: model=%s finish_reason=%s "
+            "content_type=%s content_length=%s refusal_present=%s "
+            "reasoning_present=%s prompt_tokens=%s completion_tokens=%s",
+            data.get("model", self._model_id),
+            choices[0].get("finish_reason"),
+            type(content).__name__,
+            len(content) if isinstance(content, str) else None,
+            bool(message.get("refusal")),
+            bool(message.get("reasoning") or message.get("reasoning_content")),
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+        )
         return LLMResponse(
             content=content,
             model_id=data.get("model", self._model_id),

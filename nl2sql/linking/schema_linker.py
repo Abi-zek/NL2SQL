@@ -133,6 +133,32 @@ class HybridSchemaLinker:
                 # Fall back cleanly to local physical catalog + vector hits.
                 pass
 
+        # Keep semantic columns only when grounded in terms requested by the user.
+        # Semantic table candidates remain available for retrieval and join discovery.
+        requested_tokens: set[str] = set()
+        for term in [
+            *analysis.candidate_terms,
+            *analysis.dimensions,
+            *analysis.metrics,
+            *analysis.filters,
+            *analysis.grouping,
+            *analysis.sorting,
+        ]:
+            requested_tokens.update(_normalize_tokens(term))
+
+        semantic_hits = [
+            candidate
+            for candidate in semantic_hits
+            if candidate.object_type != "column"
+            or bool(
+                (
+                    _normalize_tokens(candidate.entity_text)
+                    | _normalize_tokens(candidate.column_name or "")
+                )
+                & requested_tokens
+            )
+        ]
+
         # 4. Fuse ranked lists via Reciprocal Rank Fusion
         fused = self._fuse_rrf(lexical_hits, vector_hits, semantic_hits)
 
@@ -237,6 +263,13 @@ class HybridSchemaLinker:
             if (tbl_name_tokens & q_tokens) or (syn_tokens & q_tokens) or (tbl_name_tokens & business_tokens):
                 explicit_tables.add(tbl.qualified_name.lower())
 
+        explicit_table_columns = {
+            col.name.lower()
+            for tbl in catalog.tables
+            if tbl.qualified_name.lower() in explicit_tables
+            for col in tbl.columns
+        }
+
         for tbl in catalog.tables:
             table_text = " ".join([tbl.table_name, tbl.description, *tbl.synonyms])
             t_score = _overlap_score(q_tokens, table_text)
@@ -259,6 +292,15 @@ class HybridSchemaLinker:
                 )
 
             for col in tbl.columns:
+                # If an explicitly named table owns this column, do not
+                # create competing matches on unrelated tables.
+                if (
+                    explicit_tables
+                    and not is_explicit_table
+                    and col.name.lower() in explicit_table_columns
+                ):
+                    continue
+
                 col_tokens = _normalize_tokens(col.name)
                 if not (col_tokens & q_tokens) and not any(
                     _normalize_tokens(s) & q_tokens for s in col.synonyms

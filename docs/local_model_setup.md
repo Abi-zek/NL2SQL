@@ -14,7 +14,25 @@ This guide covers running the local embedding model (`intfloat/e5-small-v2`) and
 ```powershell
 # Core + dev + local embedding dependencies
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,local-embeddings]"
+
+# Optional grammatical NLU parser (supported Python 3.11-3.13)
+.\.venv\Scripts\python.exe -m pip install -e ".[grammar-nlu]"
 ```
+
+The `grammar-nlu` extra installs CPU-oriented spaCy 3.8 and the matching
+`en_core_web_sm` 3.8.0 pipeline. The model package is a separate wheel (about
+12 MB) and its release requires spaCy `>=3.8,<3.9`; spaCy 3.8 does not declare
+Python 3.14 support. The current Python 3.14 environment therefore uses the
+rule-based fallback unless a compatible future spaCy/model release is adopted.
+
+For offline deployments, download and verify the complete dependency closure,
+including spaCy, the model wheel, and transitive dependencies, on an approved
+connected machine. Transfer them through the organization's package process
+and install from the local wheelhouse. Do not rely on runtime model downloads.
+If spaCy or the model is unavailable, `NLUExtractor` emits a `RuntimeWarning`
+and deliberately uses the deterministic rule-based fallback; callers that
+require dependency parsing can instantiate it with `require_grammar=True` to
+fail clearly instead.
 
 Pull the main SLM in Ollama:
 
