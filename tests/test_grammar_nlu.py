@@ -149,3 +149,24 @@ def test_universal_and_negative_existence_constraints_are_distinct(
     ]
     assert not any("failed" in item.lower() for item in analysis.filters)
 
+def test_additive_fields_and_relative_clause_filter_are_extracted(
+    extractor: NLUExtractor,
+) -> None:
+    analysis = extractor.extract(
+        "Show me the names of customers who have made fraudulent transactions, "
+        "along with their card types, transaction amounts, transaction dates, "
+        "and merchant categories."
+    )
+
+    dimensions = {item.lower() for item in analysis.dimensions}
+
+    assert any("names" in item for item in dimensions)
+    assert "card types" in dimensions
+    assert "transaction dates" in dimensions
+    assert "merchant categories" in dimensions
+    assert any("transaction amounts" in item.lower() for item in analysis.metrics)
+    assert "transactions = fraudulent" in [
+        item.lower() for item in analysis.filters
+    ]
+    assert "customers" in {item.lower() for item in analysis.business_entities}
+

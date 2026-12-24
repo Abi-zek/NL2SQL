@@ -399,6 +399,8 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
             and is_measure_related(head)
         ):
             role = PrepositionRole.GROUPING
+        elif prep == "with" and head_lemma == "along":
+            role = PrepositionRole.OTHER
         elif prep == "with" and any(
             is_identifier_phrase(target) for target in target_tokens(token)
         ):
@@ -496,6 +498,56 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
                         )
                     ):
                         add_phrase(entities, phrase)
+
+    # Capture adjective conditions inside restrictive relative clauses,
+    # e.g. "customers who made fraudulent transactions".
+    for value_token in doc:
+        if (
+            value_token.pos_ != "ADJ"
+            or value_token.dep_ != "amod"
+        ):
+            continue
+
+        target = value_token.head
+        if (
+            target.dep_ not in {"dobj", "obj"}
+            or target.head.dep_ != "relcl"
+        ):
+            continue
+
+        value_phrase = make_phrase(
+            [value_token],
+            SemanticRole.FILTER_VALUE,
+            value_token,
+        )
+        attribute_tokens = [
+            child for child in target.children
+            if child.dep_ == "compound"
+            and child.pos_ in {"NOUN", "PROPN"}
+        ]
+        attribute_tokens.append(target)
+
+        attribute_phrase = make_phrase(
+            attribute_tokens,
+            SemanticRole.ATTRIBUTE,
+            target,
+        )
+
+        if attribute_phrase is not None:
+            add_phrase(
+                entities,
+                replace(attribute_phrase, role=SemanticRole.ENTITY),
+            )
+
+        if value_phrase is not None and attribute_phrase is not None:
+            filters.append(
+                FilterFact(
+                    phrase=value_phrase,
+                    attribute=attribute_phrase,
+                    value=value_phrase,
+                    operator="=",
+                )
+            )
 
     aggregation_token_ids = {
         token.i for token in doc if operation_for(token) is not None
@@ -752,6 +804,38 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
                 )
             )
 
+    additive_output_token_ids: set[int] = set()
+    for prep_token in doc:
+        if (
+            prep_token.dep_ != "prep"
+            or prep_token.lower_ != "along"
+        ):
+            continue
+
+        with_tokens = [
+            child for child in prep_token.children
+            if child.dep_ == "prep" and child.lower_ == "with"
+        ]
+        for with_token in with_tokens:
+            additive_output_token_ids.update(
+                target.i for target in target_tokens(with_token)
+            )
+
+        pending = [
+            child for child in prep_token.children
+            if child.dep_ == "conj"
+            and child.pos_ in {"NOUN", "PROPN"}
+        ]
+        while pending:
+            target = pending.pop()
+            if target.i in additive_output_token_ids:
+                continue
+            additive_output_token_ids.add(target.i)
+            pending.extend(
+                child for child in target.conjuncts
+                if child.pos_ in {"NOUN", "PROPN"}
+            )
+
     for chunk in chunks:
         root = chunk.root
         phrase = phrase_for(root, SemanticRole.ENTITY)
@@ -803,6 +887,7 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
             and not is_aggregation_head
             and (
                 is_attribute
+                or root.i in additive_output_token_ids
                 or has_identifier_coordination_anchor
                 or (
                     has_possessive_coordination_anchor
@@ -870,6 +955,32 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
                         entities,
                         make_phrase([owner], SemanticRole.ENTITY, owner),
                     )
+
+    # Coordinated output fields may not have independent noun chunks.
+    for token_id in sorted(additive_output_token_ids):
+        root = doc[token_id]
+        if root.pos_ not in {"NOUN", "PROPN"}:
+            continue
+
+        phrase_tokens = [
+            child for child in root.children
+            if child.dep_ == "compound"
+            and child.pos_ in {"NOUN", "PROPN"}
+        ]
+        phrase_tokens.append(root)
+
+        role = (
+            SemanticRole.METRIC
+            if is_metric_word(
+                (root.lemma_ or root.lower_).lower(),
+                metric_keywords,
+            )
+            else SemanticRole.ATTRIBUTE
+        )
+        add_phrase(
+            metrics if role == SemanticRole.METRIC else attributes,
+            make_phrase(phrase_tokens, role, root),
+        )
 
     for each in doc:
         if each.lower_ != "each":
