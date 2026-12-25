@@ -10,6 +10,15 @@ from pydantic import BaseModel, Field
 
 T = TypeVar("T", bound=BaseModel)
 
+
+class LLMRateLimitError(RuntimeError):
+    """Raised when an LLM provider rejects a request due to rate limiting."""
+
+    def __init__(self, message: str, *, retry_after: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", re.DOTALL | re.IGNORECASE)
 
 

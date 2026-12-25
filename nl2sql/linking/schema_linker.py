@@ -532,6 +532,8 @@ class HybridSchemaLinker:
                 matched_tokens.update(_normalize_tokens(c.column_name))
         for m in kg_context.metrics:
             matched_tokens.update(_normalize_tokens(m.name))
+            for synonym in m.synonyms:
+                matched_tokens.update(_normalize_tokens(synonym))
         for term in kg_context.glossary_terms:
             matched_tokens.update(_normalize_tokens(term))
 

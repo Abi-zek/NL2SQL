@@ -170,3 +170,66 @@ def test_additive_fields_and_relative_clause_filter_are_extracted(
     ]
     assert "customers" in {item.lower() for item in analysis.business_entities}
 
+
+def test_customer_loan_repayment_measures_are_extracted_independently(
+    extractor: NLUExtractor,
+) -> None:
+    analysis = extractor.extract(
+        "Show me each customer's loan amount, total amount paid towards the loan, "
+        "total principal paid, total interest paid, and the number of late payments."
+    )
+
+    normalized_metrics = {item.lower() for item in analysis.metrics}
+
+    assert "sum(amount paid towards loan)" in normalized_metrics
+    assert "sum(principal paid)" in normalized_metrics
+    assert "sum(interest paid)" in normalized_metrics
+    assert "count(late payments)" in normalized_metrics
+    assert any("loan amount" in item for item in normalized_metrics)
+    assert "customer" in {item.lower() for item in analysis.business_entities}
+
+
+def test_counting_a_business_concept_does_not_make_it_a_table(
+    extractor: NLUExtractor,
+) -> None:
+    analysis = extractor.extract("Show the number of late payments")
+
+    assert "COUNT(late payments)" in analysis.metrics
+    assert "late payments" in {item.lower() for item in analysis.business_entities}
+    assert not any(
+        entity.entity_type == "table"
+        and entity.text.lower() == "late payments"
+        for entity in analysis.entities
+    )
+
+
+def test_grammar_preserves_paid_aggregation_targets_and_context() -> None:
+    from nl2sql.nlu.grammar import interpret_grammar, parse_english
+
+    question = (
+        "Show me each customer's loan amount, total amount paid towards the loan, "
+        "total principal paid, total interest paid, and the number of late payments."
+    )
+    facts = interpret_grammar(parse_english(question), ())
+
+    targets = {
+        fact.operation.value: []
+        for fact in facts.aggregations
+    }
+    for fact in facts.aggregations:
+        targets[fact.operation.value].append(fact.target.normalized)
+
+    assert "amount pay towards loan" in targets["SUM"]
+    assert "principal pay" in targets["SUM"]
+    assert "interest pay" in targets["SUM"]
+    assert "late payment" in targets["COUNT"]
+
+    sum_targets = [
+        fact.target.text.lower()
+        for fact in facts.aggregations
+        if fact.operation.value == "SUM"
+    ]
+    assert any("amount paid towards loan" in target for target in sum_targets)
+    assert any("principal paid" in target for target in sum_targets)
+    assert any("interest paid" in target for target in sum_targets)
+

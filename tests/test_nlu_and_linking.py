@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from nl2sql.contracts.upstream import IntentType
+from nl2sql.contracts.upstream import (
+    BusinessMetricDefinition,
+    ExtractedEntity,
+    IntentType,
+    KnowledgeGraphContext,
+)
+from nl2sql.nlu.extractor import NLUAnalysis
 from nl2sql.linking import HybridSchemaLinker, find_fk_join_paths
 from nl2sql.nlu import NLUExtractor
 from nl2sql.providers.mock import HashEmbeddingProvider
@@ -51,6 +57,53 @@ def test_hybrid_schema_linker_flags_unresolved_metrics() -> None:
 
     result = linker.link("Show delinquency rate by branch", catalog)
     assert any("delinquency" in term for term in result.unresolved_terms)
+
+
+def test_metric_synonyms_resolve_unresolved_metrics() -> None:
+    analysis = NLUAnalysis(
+        entities=[
+            ExtractedEntity(text="SUM(deposits)", entity_type="metric"),
+        ]
+    )
+    kg_context = KnowledgeGraphContext(
+        metrics=[
+            BusinessMetricDefinition(
+                name="Total Account Balance",
+                description="Sum of current balances across customer accounts.",
+                expression_hint="SUM(accounts.balance)",
+                synonyms=["total deposits", "AUM"],
+            )
+        ]
+    )
+
+    unresolved = HybridSchemaLinker._find_unresolved_metrics(
+        analysis, [], kg_context
+    )
+
+    assert unresolved == []
+
+
+def test_unknown_metric_remains_unresolved_with_metric_synonyms() -> None:
+    analysis = NLUAnalysis(
+        entities=[
+            ExtractedEntity(text="delinquency rate", entity_type="metric"),
+        ]
+    )
+    kg_context = KnowledgeGraphContext(
+        metrics=[
+            BusinessMetricDefinition(
+                name="Total Account Balance",
+                description="Sum of current balances.",
+                synonyms=["total deposits", "AUM"],
+            )
+        ]
+    )
+
+    unresolved = HybridSchemaLinker._find_unresolved_metrics(
+        analysis, [], kg_context
+    )
+
+    assert unresolved == ["delinquency rate"]
 
 
 def test_find_fk_join_paths_supports_two_hop_banking_chain() -> None:

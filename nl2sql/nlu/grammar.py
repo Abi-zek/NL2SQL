@@ -567,6 +567,80 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
         ):
             add_phrase(entities, replace(fact.phrase, role=SemanticRole.ENTITY))
 
+    def expand_participial_aggregation_target(
+        target: SemanticPhrase,
+    ) -> SemanticPhrase:
+        """Include attached participles and their prepositional complements."""
+        target_head = next(
+            (
+                token
+                for token in doc
+                if target.start_token <= token.i < target.end_token
+                and (token.lemma_ or token.lower_).lower() == target.head
+            ),
+            None,
+        )
+        if target_head is None:
+            return target
+
+        participles = [
+            child
+            for child in target_head.children
+            if child.pos_ == "VERB" and child.tag_ == "VBN"
+        ]
+        if not participles:
+            return target
+
+        included = [
+            token
+            for token in doc
+            if target.start_token <= token.i < target.end_token
+        ]
+
+        for participle in participles:
+            included.append(participle)
+            for child in participle.children:
+                if child.dep_ in {"prep", "agent"}:
+                    included.extend(child.subtree)
+
+        participle_ids = {token.i for token in participles}
+        selected = [
+            token
+            for token in included
+            if not token.is_punct
+            and token.pos_ != "DET"
+            and token.lower_ not in _PHRASE_OMIT
+            and token.tag_ != "POS"
+            and (token.lemma_ or token.lower_).lower() not in _REQUEST_VERBS
+            and not (
+                token.pos_ == "VERB"
+                and token.tag_ == "VBN"
+                and token.i not in participle_ids
+            )
+        ]
+        selected = sorted(
+            {token.i: token for token in selected}.values(),
+            key=lambda token: token.i,
+        )
+
+        if not selected:
+            return target
+
+        return SemanticPhrase(
+            text=" ".join(token.text for token in selected),
+            normalized=" ".join(
+                (token.lemma_ or token.lower_).lower()
+                for token in selected
+            ),
+            role=target.role,
+            start_token=min(token.i for token in selected),
+            end_token=max(token.i for token in selected) + 1,
+            start_char=min(token.idx for token in selected),
+            end_char=max(token.idx + len(token) for token in selected),
+            head=target.head,
+            clause=target.clause,
+        )
+
     def aggregation_target(cue: Any) -> SemanticPhrase | None:
         of_phrase = next(
             (
@@ -644,6 +718,9 @@ def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFact
         target = aggregation_target(cue)
         if target is None:
             continue
+
+        if operation == AggregationOperator.SUM:
+            target = expand_participial_aggregation_target(target)
         if all(word in _AGGREGATION_CUES for word in target.normalized.split()):
             continue
         start = min(cue.idx, target.start_char)

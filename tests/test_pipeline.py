@@ -10,12 +10,15 @@ from nl2sql.contracts.pipeline import (
     ClarificationQuestion,
     NL2SQLRequest,
     PipelineStatus,
+    ValidationSeverity,
 )
 from nl2sql.pipeline.generator import NL2SQLPipeline
 from nl2sql.providers.mock import HashEmbeddingProvider, MockLLMProvider
+from nl2sql.providers.base import ChatMessage, LLMRateLimitError
 from nl2sql.providers.openai_compatible import OpenAICompatibleLLMProvider
 from nl2sql.retrieval.retriever import SemanticContextRetriever
 from nl2sql.retrieval.store import InMemoryVectorStore
+from tests.fixtures.banking_context import make_banking_catalog
 from tests.fixtures.sample_context import (
     make_sample_catalog,
     make_sample_few_shots,
@@ -279,3 +282,153 @@ def test_pipeline_rejects_invalid_empty_clarification_and_preserves_constraints_
     assert "STRUCTURED NLU ENTITIES & CONSTRAINTS" in correction_user_msg
     assert "USER CLARIFICATIONS" in correction_user_msg
     assert "net_sales_amount" in correction_user_msg
+
+def test_pipeline_retries_and_repairs_join_aggregation_fanout() -> None:
+    fanout_sql = (
+        "SELECT c.customer_id, c.name, "
+        "SUM(l.loan_amount) AS total_loan_amount, "
+        "SUM(lp.amount_paid) AS total_amount_paid "
+        "FROM public.customers c "
+        "JOIN public.loans l ON l.customer_id = c.customer_id "
+        "JOIN public.loan_payments lp ON lp.loan_id = l.loan_id "
+        "GROUP BY c.customer_id, c.name"
+    )
+    repaired_sql = (
+        "WITH customer_loans AS ("
+        "SELECT customer_id, SUM(loan_amount) AS total_loan_amount "
+        "FROM public.loans GROUP BY customer_id"
+        "), customer_payments AS ("
+        "SELECT l.customer_id, SUM(lp.amount_paid) AS total_amount_paid "
+        "FROM public.loans l "
+        "JOIN public.loan_payments lp ON lp.loan_id = l.loan_id "
+        "GROUP BY l.customer_id"
+        ") "
+        "SELECT c.customer_id, c.name, "
+        "COALESCE(cl.total_loan_amount, 0) AS total_loan_amount, "
+        "COALESCE(cp.total_amount_paid, 0) AS total_amount_paid "
+        "FROM public.customers c "
+        "LEFT JOIN customer_loans cl ON cl.customer_id = c.customer_id "
+        "LEFT JOIN customer_payments cp ON cp.customer_id = c.customer_id"
+    )
+
+    def payload(sql: str) -> str:
+        return json.dumps({
+            "sql": sql,
+            "parameters": [],
+            "referenced_tables": [
+                "public.customers",
+                "public.loans",
+                "public.loan_payments",
+            ],
+            "referenced_columns": [],
+            "explanation": {"summary": "Customer loan and payment totals."},
+        })
+
+    llm = MockLLMProvider(
+        responses=[payload(fanout_sql), payload(repaired_sql)]
+    )
+    pipeline = NL2SQLPipeline(
+        llm_provider=llm,
+        retriever=_make_retriever(),
+        settings=NL2SQLSettings(max_correction_retries=2),
+    )
+
+    response = pipeline.run(
+        NL2SQLRequest(
+            question="Show each customer's loan amount and total amount paid.",
+            catalog=make_banking_catalog(),
+            linking_result=make_sample_linking_result(),
+        )
+    )
+
+    assert response.status == PipelineStatus.SQL_READY
+    assert response.generated_sql is not None
+    assert response.generated_sql.correction_attempts == 1
+    assert "customer_loans AS" in response.generated_sql.sql
+    assert not any(
+        issue.code == "JOIN_AGGREGATION_FANOUT"
+        for issue in response.validation_issues
+    )
+    assert "JOIN_AGGREGATION_FANOUT" in llm.calls[1][-1].content
+
+
+def test_pipeline_keeps_sql_ready_when_fanout_warning_survives_retries() -> None:
+    fanout_sql = (
+        "SELECT c.customer_id, c.name, "
+        "SUM(l.loan_amount) AS total_loan_amount, "
+        "SUM(lp.amount_paid) AS total_amount_paid "
+        "FROM public.customers c "
+        "JOIN public.loans l ON l.customer_id = c.customer_id "
+        "JOIN public.loan_payments lp ON lp.loan_id = l.loan_id "
+        "GROUP BY c.customer_id, c.name"
+    )
+    payload = json.dumps({
+        "sql": fanout_sql,
+        "parameters": [],
+        "referenced_tables": [
+            "public.customers",
+            "public.loans",
+            "public.loan_payments",
+        ],
+        "referenced_columns": [],
+        "explanation": {"summary": "Customer loan and payment totals."},
+    })
+
+    llm = MockLLMProvider(responses=[payload, payload, payload])
+    pipeline = NL2SQLPipeline(
+        llm_provider=llm,
+        retriever=_make_retriever(),
+        settings=NL2SQLSettings(max_correction_retries=2),
+    )
+
+    response = pipeline.run(
+        NL2SQLRequest(
+            question="Show each customer's loan amount and total amount paid.",
+            catalog=make_banking_catalog(),
+            linking_result=make_sample_linking_result(),
+        )
+    )
+
+    assert response.status == PipelineStatus.SQL_READY
+    assert response.generated_sql is not None
+    assert response.generated_sql.correction_attempts == 2
+
+    fanout_warnings = [
+        issue for issue in response.validation_issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+    assert len(fanout_warnings) == 1
+    assert fanout_warnings[0].severity == ValidationSeverity.WARNING
+
+def test_openai_compatible_provider_translates_http_429_to_rate_limit_error() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "30"},
+            json={"error": {"message": "Rate limit exceeded"}},
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm = OpenAICompatibleLLMProvider(
+        base_url="http://localhost:8000/v1",
+        model_id="test-model",
+        profile_name=ModelProfileName.GEMMA_3_4B.value,
+        client=client,
+    )
+
+    try:
+        try:
+            llm.generate([ChatMessage(role="user", content="Test")])
+        except LLMRateLimitError as exc:
+            assert exc.retry_after == "30"
+            assert "rate limit" in str(exc).lower()
+        else:
+            raise AssertionError("Expected LLMRateLimitError for HTTP 429")
+
+        assert calls == 1
+    finally:
+        client.close()

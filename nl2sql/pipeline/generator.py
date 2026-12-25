@@ -16,6 +16,7 @@ from nl2sql.contracts.pipeline import (
     SQLExplanation,
     SQLParameter,
     ValidationIssue,
+    ValidationSeverity,
 )
 from nl2sql.nlu.extractor import NLUExtractor
 from nl2sql.pipeline.ambiguity import AmbiguityDetector
@@ -235,7 +236,17 @@ class NL2SQLPipeline:
         correction_attempts = 0
         max_retries = self._settings.max_correction_retries
 
-        while not verification.is_valid and correction_attempts < max_retries:
+        def requires_correction() -> bool:
+            return (
+                not verification.is_valid
+                or any(
+                    issue.code == "JOIN_AGGREGATION_FANOUT"
+                    and issue.severity == ValidationSeverity.WARNING
+                    for issue in verification.issues
+                )
+            )
+
+        while requires_correction() and correction_attempts < max_retries:
             correction_attempts += 1
             corr_msgs_raw = self._prompt_builder.build_correction_messages(
                 request.question,

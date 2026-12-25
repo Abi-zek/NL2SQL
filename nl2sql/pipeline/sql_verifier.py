@@ -334,6 +334,14 @@ class SQLGlotVerifier:
                             )
                         )
 
+        # 3d. Warn when a parent-side aggregate may be multiplied by a child join.
+        for select_node in tree.find_all(exp.Select):
+            issues.extend(
+                self._detect_join_aggregation_fanout(
+                    select_node, catalog, dialect_name, cte_names, col_map
+                )
+            )
+
         # 4. Verify parameter placeholders match declared SQLParameters cleanly
         sql_placeholders = {
             ph.name.lstrip(":$@")
@@ -485,6 +493,247 @@ class SQLGlotVerifier:
             referenced_tables=referenced_tables,
             referenced_columns=referenced_columns,
         )
+
+    @staticmethod
+    def _detect_join_aggregation_fanout(
+        select_node: exp.Select,
+        catalog: MetadataCatalog,
+        dialect_name: str,
+        cte_names: set[str],
+        col_map: dict[str, set[str]],
+    ) -> list[ValidationIssue]:
+        """Warn when verified FK joins can multiply aggregate input rows."""
+        table_lookup = catalog.table_lookup()
+        alias_to_key: dict[str, str] = {}
+
+        from_clause = select_node.args.get("from_")
+        source_nodes: list[exp.Expression] = []
+        if from_clause is not None and isinstance(from_clause.this, exp.Table):
+            source_nodes.append(from_clause.this)
+
+        joins = select_node.args.get("joins") or []
+        for join in joins:
+            if isinstance(join.this, exp.Table):
+                source_nodes.append(join.this)
+
+        for table_node in source_nodes:
+            bare_name = table_node.name.lower()
+            if not table_node.db and bare_name in cte_names:
+                continue
+
+            candidate = (
+                f"{table_node.db.lower()}.{bare_name}"
+                if table_node.db
+                else bare_name
+            )
+            metadata = table_lookup.get(candidate)
+            if metadata is None:
+                continue
+
+            alias_to_key[table_node.alias_or_name.lower()] = (
+                metadata.qualified_name.lower()
+            )
+
+        if not alias_to_key:
+            return []
+
+        # Directed edges represent verified parent -> child FK relationships.
+        children_by_parent: dict[str, set[str]] = {}
+        parents_by_child: dict[str, set[str]] = {}
+
+        for join in joins:
+            on_expr = join.args.get("on")
+            if on_expr is None:
+                continue
+
+            for equality in on_expr.find_all(exp.EQ):
+                left, right = equality.left, equality.right
+                if not isinstance(left, exp.Column) or not isinstance(right, exp.Column):
+                    continue
+
+                left_alias = left.table.lower()
+                right_alias = right.table.lower()
+                left_key = alias_to_key.get(left_alias)
+                right_key = alias_to_key.get(right_alias)
+                if not left_key or not right_key:
+                    continue
+
+                for fk in catalog.foreign_keys:
+                    child_key = f"{fk.from_schema}.{fk.from_table}".lower()
+                    parent_key = f"{fk.to_schema}.{fk.to_table}".lower()
+
+                    matches_forward = (
+                        left_key == child_key
+                        and left.name.lower() == fk.from_column.lower()
+                        and right_key == parent_key
+                        and right.name.lower() == fk.to_column.lower()
+                    )
+                    matches_reverse = (
+                        right_key == child_key
+                        and right.name.lower() == fk.from_column.lower()
+                        and left_key == parent_key
+                        and left.name.lower() == fk.to_column.lower()
+                    )
+
+                    if matches_forward:
+                        parent_alias, child_alias = right_alias, left_alias
+                    elif matches_reverse:
+                        parent_alias, child_alias = left_alias, right_alias
+                    else:
+                        continue
+
+                    children_by_parent.setdefault(parent_alias, set()).add(child_alias)
+                    parents_by_child.setdefault(child_alias, set()).add(parent_alias)
+
+        if not children_by_parent:
+            return []
+
+        # Inspect aggregates owned by this SELECT only.
+        aggregates: list[exp.Expression] = []
+        stack = list(select_node.iter_expressions())
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (exp.Select, exp.Subquery, exp.CTE)):
+                continue
+            if isinstance(node, exp.AggFunc):
+                aggregates.append(node)
+                continue
+            stack.extend(node.iter_expressions())
+
+        def descendants(alias: str) -> set[str]:
+            result: set[str] = set()
+            pending = list(children_by_parent.get(alias, set()))
+            while pending:
+                current = pending.pop()
+                if current in result:
+                    continue
+                result.add(current)
+                pending.extend(children_by_parent.get(current, set()) - result)
+            return result
+
+        def ancestors(alias: str) -> set[str]:
+            result: set[str] = set()
+            pending = list(parents_by_child.get(alias, set()))
+            while pending:
+                current = pending.pop()
+                if current in result:
+                    continue
+                result.add(current)
+                pending.extend(parents_by_child.get(current, set()) - result)
+            return result
+
+        issues: list[ValidationIssue] = []
+        seen: set[tuple[str, str, str]] = set()
+
+        def add_warning(
+            aggregate: exp.Expression,
+            parent_alias: str,
+            affected_aliases: set[str],
+            reason: str,
+        ) -> None:
+            parent_key = alias_to_key.get(parent_alias, "")
+            child_names = sorted({
+                alias_to_key[alias]
+                for alias in affected_aliases
+                if alias in alias_to_key
+            })
+            identity = (
+                aggregate.sql(dialect=dialect_name),
+                parent_alias,
+                reason,
+            )
+            if identity in seen or not parent_key or not child_names:
+                return
+            seen.add(identity)
+
+            issues.append(
+                ValidationIssue(
+                    code="JOIN_AGGREGATION_FANOUT",
+                    severity=ValidationSeverity.WARNING,
+                    message=(
+                        f"Aggregate '{aggregate.sql(dialect=dialect_name)}' may be "
+                        f"multiplied by joined rows around '{parent_key}'. "
+                        f"Affected child table(s): {', '.join(child_names)}. "
+                        "Consider aggregating each measure at its own grain "
+                        "before joining."
+                    ),
+                    details={
+                        "aggregate": aggregate.sql(dialect=dialect_name),
+                        "parent_table": parent_key,
+                        "child_tables": child_names,
+                        "fanout_type": reason,
+                    },
+                )
+            )
+
+        for aggregate in aggregates:
+            aggregate_name = aggregate.key.upper()
+            if aggregate_name not in {"SUM", "AVG", "COUNT"}:
+                continue
+
+            if (
+                aggregate_name == "COUNT"
+                and isinstance(aggregate.this, exp.Distinct)
+            ):
+                continue
+
+            aggregate_aliases: set[str] = set()
+            for column in aggregate.find_all(exp.Column):
+                alias = column.table.lower()
+                if alias:
+                    if alias in alias_to_key:
+                        aggregate_aliases.add(alias)
+                    continue
+
+                # Resolve unqualified columns only when exactly one joined
+                # alias can own the column.
+                column_name = column.name.lower()
+                matching_aliases = [
+                    candidate_alias
+                    for candidate_alias, table_key in alias_to_key.items()
+                    if column_name in col_map.get(table_key, set())
+                ]
+                if len(matching_aliases) == 1:
+                    aggregate_aliases.add(matching_aliases[0])
+
+            for aggregate_alias in aggregate_aliases:
+                # Preserve the original direct parent -> child detection.
+                direct_children = children_by_parent.get(aggregate_alias, set())
+                if direct_children:
+                    add_warning(
+                        aggregate,
+                        aggregate_alias,
+                        direct_children,
+                        "direct_parent_child",
+                    )
+
+                # Detect competing sibling branches under a common ancestor.
+                for ancestor_alias in ancestors(aggregate_alias):
+                    sibling_children = children_by_parent.get(ancestor_alias, set())
+                    if len(sibling_children) < 2:
+                        continue
+
+                    containing_branches = {
+                        child_alias
+                        for child_alias in sibling_children
+                        if child_alias == aggregate_alias
+                        or aggregate_alias in descendants(child_alias)
+                    }
+                    if len(containing_branches) != 1:
+                        continue
+
+                    competing_branches = sibling_children - containing_branches
+                    if not competing_branches:
+                        continue
+
+                    add_warning(
+                        aggregate,
+                        ancestor_alias,
+                        sibling_children,
+                        "sibling_branches",
+                    )
+
+        return issues
 
     @staticmethod
     def _direct_select_columns(select_node: exp.Select) -> list[exp.Column]:

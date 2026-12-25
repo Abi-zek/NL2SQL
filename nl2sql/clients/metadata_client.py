@@ -192,6 +192,8 @@ class CatalogMapper:
                     BusinessMetricDefinition(
                         name=title,
                         description=description,
+                        expression_hint=str(item.get("calculationFormula") or ""),
+                        synonyms=list(item.get("synonyms") or []),
                         related_tables=[f"{schema_name}.{table_name}"] if table_name else [],
                         related_columns=(
                             [f"{schema_name}.{table_name}.{column_name}"]

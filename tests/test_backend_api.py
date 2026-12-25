@@ -10,6 +10,7 @@ from backend.main import create_app
 from nl2sql.config import NL2SQLSettings
 from nl2sql.linking import HybridSchemaLinker
 from nl2sql.pipeline.generator import NL2SQLPipeline
+from nl2sql.providers.base import LLMRateLimitError
 from nl2sql.providers.mock import HashEmbeddingProvider, MockLLMProvider
 from nl2sql.retrieval.retriever import SemanticContextRetriever
 from nl2sql.retrieval.store import InMemoryVectorStore
@@ -392,3 +393,40 @@ def test_backend_caches_pipeline_and_local_embedder_prefers_local_cache(monkeypa
         local_files_only=False,
     )
     assert seen_flags == [True]
+
+def test_backend_returns_503_when_llm_provider_is_rate_limited(monkeypatch) -> None:
+    def rate_limited_run(self, request):
+        raise LLMRateLimitError(
+            "Rate limit exceeded",
+            retry_after="30",
+        )
+
+    monkeypatch.setattr(NL2SQLPipeline, "run", rate_limited_run)
+
+    client, _ = _make_client()
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"user_id": "alice", "roles": ["analyst"]},
+    )
+    assert login.status_code == 200
+
+    headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    response = client.post(
+        "/api/v1/queries/submit",
+        json={
+            "question": "Count Active accounts",
+            "connection_id": "conn-pg-banking",
+            "skip_ambiguity_check": True,
+        },
+        headers=headers,
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "LLM provider is rate limited. Please retry later."
+    )
+    assert response.headers["Retry-After"] == "30"

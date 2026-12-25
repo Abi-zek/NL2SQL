@@ -589,8 +589,8 @@ class NLUExtractor:
                 add_entity(value, "filter_value", value)
 
             if operation == AggregationOperator.COUNT:
+                # A count target is a business concept, not necessarily a table.
                 add_unique(business_entities, target)
-                add_entity(target, "table")
 
         # Retain lexical metric candidates, but do not infer them from arbitrary
         # substrings or keep a second unaggregated copy of an aggregate target.
@@ -763,7 +763,16 @@ class NLUExtractor:
             add_entity(phrase.text, "time_range", phrase.normalized)
 
         # Reconcile schema candidates from final semantic roles only.
+        # COUNT targets describe what is being counted; they are not
+        # necessarily physical tables.
+        count_targets = [
+            target
+            for operation, target, _, _ in normalized_aggregations
+            if operation == AggregationOperator.COUNT
+        ]
         for value in business_entities:
+            if any(self._same_phrase(value, target) for target in count_targets):
+                continue
             add_entity(value, "table")
         for value in dimensions:
             add_entity(value, "dimension")

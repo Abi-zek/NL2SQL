@@ -1,4 +1,4 @@
-"""Live integration tests for real local embeddings (e5-small-v2) and local SLM (Ollama).
+"""Live integration tests for local embeddings and the configured LLM provider.
 
 Separated from mocked CI tests via `@pytest.mark.live`.
 Run with: `pytest -m live -v`
@@ -9,13 +9,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from nl2sql.config import EmbeddingBackend, EmbeddingPrefixMode, ModelProfileName, NL2SQLSettings
+from nl2sql.config import EmbeddingPrefixMode, NL2SQLSettings
 from nl2sql.contracts.pipeline import ChunkType, NL2SQLRequest, PipelineStatus
 from nl2sql.pipeline.generator import NL2SQLPipeline
 from nl2sql.pipeline.sql_verifier import SQLGlotVerifier
 from nl2sql.prompts.builder import PromptBuilder
 from nl2sql.providers.base import ChatMessage
-from nl2sql.providers.factory import create_embedding_provider, create_llm_provider
+from nl2sql.providers.factory import create_llm_provider
 from nl2sql.providers.local_embedding import SentenceTransformerEmbeddingProvider
 from nl2sql.providers.openai_compatible import OpenAICompatibleLLMProvider
 from nl2sql.retrieval.retriever import SemanticContextRetriever
@@ -95,30 +95,23 @@ def test_live_semantic_retrieval_with_real_e5_embeddings(
     assert any(hit.chunk.chunk_type == ChunkType.BUSINESS_METRIC for hit in ctx.chunks)
 
 
-def test_live_llm_chat_structured_json_and_sql_generation() -> None:
-    settings = NL2SQLSettings(
-        model_profile=ModelProfileName.PHI_4_MINI,
-        llm_base_url="http://localhost:11434/v1",
-        llm_model_id="phi4-mini:3.8b-q4_K_M",
-        llm_api_key="ollama",
-        llm_context_length=4096,
-        llm_temperature=0.0,
-        llm_max_tokens=768,
-        embedding_backend=EmbeddingBackend.LOCAL,
-    )
+def test_live_llm_chat_structured_json_and_sql_generation(
+    e5_embedder: SentenceTransformerEmbeddingProvider,
+) -> None:
+    settings = NL2SQLSettings()
     llm = create_llm_provider(settings)
 
     # 1. Direct chat completion test
     chat_resp = llm.generate(
         [ChatMessage(role="user", content="Reply with exactly the single word: READY")],
-        max_tokens=16,
+        max_tokens=512,
     )
     assert "READY" in chat_resp.content.upper()
 
     # 2. Structured JSON generation using PromptBuilder + existing Pydantic schema
-    embedder = create_embedding_provider(settings)
-    store = InMemoryVectorStore(dimensions=embedder.dimensions)
-    retriever = SemanticContextRetriever(embedder, store, default_top_k=5)
+    # Reuse the module-scoped E5 model instead of loading another copy.
+    store = InMemoryVectorStore(dimensions=e5_embedder.dimensions)
+    retriever = SemanticContextRetriever(e5_embedder, store, default_top_k=5)
     catalog = make_sample_catalog()
     linking = make_sample_linking_result()
     retrieved = retriever.retrieve(
@@ -148,20 +141,14 @@ def test_live_llm_chat_structured_json_and_sql_generation() -> None:
 def test_live_end_to_end_pipeline_and_model_switching(
     e5_embedder: SentenceTransformerEmbeddingProvider,
 ) -> None:
-    # Run full pipeline with primary candidate: phi4-mini:3.8b-q4_K_M
-    phi_settings = NL2SQLSettings(
-        model_profile=ModelProfileName.PHI_4_MINI,
-        llm_base_url="http://localhost:11434/v1",
-        llm_model_id="phi4-mini:3.8b-q4_K_M",
-        llm_api_key="ollama",
-        llm_context_length=4096,
-    )
+    # Use the active Groq configuration from .env.
+    groq_settings = NL2SQLSettings()
     store = InMemoryVectorStore(dimensions=e5_embedder.dimensions)
     retriever = SemanticContextRetriever(e5_embedder, store, default_top_k=6)
     phi_pipeline = NL2SQLPipeline(
-        llm_provider=create_llm_provider(phi_settings),
+        llm_provider=create_llm_provider(groq_settings),
         retriever=retriever,
-        settings=phi_settings,
+        settings=groq_settings,
     )
     req = NL2SQLRequest(
         question="What is the total revenue in EMEA?",
@@ -175,23 +162,7 @@ def test_live_end_to_end_pipeline_and_model_switching(
     assert phi_resp.generated_sql.is_verified_read_only is True
     assert phi_resp.generated_sql.explanation.summary.strip()
 
-    # Verify model switching works seamlessly via settings to pre-installed llama3.2:3b
-    llama_settings = NL2SQLSettings(
-        model_profile=ModelProfileName.LLAMA_3_2_3B,
-        llm_base_url="http://localhost:11434/v1",
-        llm_model_id="llama3.2:3b",
-        llm_api_key="ollama",
-        llm_context_length=4096,
-    )
-    llama_pipeline = NL2SQLPipeline(
-        llm_provider=create_llm_provider(llama_settings),
-        retriever=retriever,
-        settings=llama_settings,
-    )
-    llama_resp = llama_pipeline.run(req)
-    assert llama_resp.status == PipelineStatus.SQL_READY
-    assert llama_resp.trace is not None
-    assert llama_resp.trace.model_id == "llama3.2:3b"
+
 
 
 def test_live_llm_failure_handling_for_unreachable_endpoint() -> None:

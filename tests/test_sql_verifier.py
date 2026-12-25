@@ -182,3 +182,243 @@ def test_verifier_rejects_tautological_join_and_invalid_typed_parameter_values()
     )
     assert bad_param_res.is_valid is False
     assert any(i.code == "INVALID_PARAMETER_VALUE" for i in bad_param_res.issues)
+
+
+def test_verifier_warns_when_child_join_can_multiply_parent_aggregate() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+    from nl2sql.contracts.pipeline import ValidationSeverity
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT c.customer_id, SUM(l.loan_amount) AS total_loan_amount
+    FROM public.customers c
+    JOIN public.loans l ON l.customer_id = c.customer_id
+    JOIN public.loan_payments lp ON lp.loan_id = l.loan_id
+    GROUP BY c.customer_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+    assert result.is_valid is True
+    assert len(warnings) == 1
+    assert warnings[0].severity == ValidationSeverity.WARNING
+    assert warnings[0].details["parent_table"] == "public.loans"
+    assert "public.loan_payments" in warnings[0].details["child_tables"]
+    assert "SUM(l.loan_amount)" in warnings[0].details["aggregate"]
+
+
+def test_verifier_warns_for_unqualified_parent_aggregate_column() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT c.customer_id, SUM(loan_amount) AS total_loan_amount
+    FROM public.customers c
+    JOIN public.loans l ON l.customer_id = c.customer_id
+    JOIN public.loan_payments lp ON lp.loan_id = l.loan_id
+    GROUP BY c.customer_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+    assert result.is_valid is True
+    assert len(warnings) == 1
+    assert warnings[0].details["parent_table"] == "public.loans"
+    assert "public.loan_payments" in warnings[0].details["child_tables"]
+
+
+def test_verifier_does_not_warn_for_child_side_payment_aggregate() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT l.loan_id, SUM(lp.amount_paid) AS total_paid
+    FROM public.loans l
+    JOIN public.loan_payments lp ON lp.loan_id = l.loan_id
+    GROUP BY l.loan_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    assert result.is_valid is True
+    assert not any(
+        issue.code == "JOIN_AGGREGATION_FANOUT"
+        for issue in result.issues
+    )
+
+
+def test_verifier_does_not_warn_for_parent_aggregate_without_child_join() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT c.customer_id, SUM(l.loan_amount) AS total_loan_amount
+    FROM public.customers c
+    JOIN public.loans l ON l.customer_id = c.customer_id
+    GROUP BY c.customer_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    assert result.is_valid is True
+    assert not any(
+        issue.code == "JOIN_AGGREGATION_FANOUT"
+        for issue in result.issues
+    )
+
+def test_verifier_does_not_warn_for_min_or_max_parent_aggregates() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    for aggregate in ("MIN", "MAX"):
+        sql = f"""
+        SELECT c.customer_id, {aggregate}(l.loan_amount) AS loan_amount
+        FROM public.customers c
+        JOIN public.loans l ON l.customer_id = c.customer_id
+        JOIN public.loan_payments lp ON lp.loan_id = l.loan_id
+        GROUP BY c.customer_id
+        """
+
+        result = verifier.verify(sql, catalog)
+
+        assert result.is_valid is True
+        assert not any(
+            issue.code == "JOIN_AGGREGATION_FANOUT"
+            for issue in result.issues
+        ), f"{aggregate} should not trigger a fanout warning."
+
+def test_verifier_warns_for_sibling_branch_aggregation_fanout() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT
+        b.branch_id,
+        SUM(l.loan_amount) AS total_loans,
+        AVG(e.salary) AS average_salary,
+        SUM(t.amount) AS transaction_volume
+    FROM public.branches b
+    LEFT JOIN public.employees e ON e.branch_id = b.branch_id
+    LEFT JOIN public.loans l ON l.branch_id = b.branch_id
+    LEFT JOIN public.accounts a ON a.branch_id = b.branch_id
+    LEFT JOIN public.transactions t ON t.account_id = a.account_id
+    GROUP BY b.branch_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+
+    assert result.is_valid is True
+    assert warnings, "Sibling one-to-many joins should trigger fanout warnings."
+
+def test_verifier_detects_fanout_across_multiple_fk_paths() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT
+        c.customer_id,
+        SUM(a.balance) AS total_balance,
+        SUM(ct.amount) AS total_card_spend
+    FROM public.customers c
+    JOIN public.accounts a ON a.customer_id = c.customer_id
+    JOIN public.cards cd ON cd.account_id = a.account_id
+    JOIN public.card_transactions ct ON ct.card_id = cd.card_id
+    GROUP BY c.customer_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+
+    assert result.is_valid is True
+    assert warnings, "Multiple FK paths should expose aggregation fanout."
+
+def test_verifier_ignores_unrelated_join_equality_for_fanout() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT
+        a.account_type,
+        SUM(a.balance) AS total_balance
+    FROM public.accounts a
+    JOIN public.branches b
+        ON a.branch_id = b.branch_id
+       AND a.account_type = b.branch_name
+    GROUP BY a.account_type
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    fanout_warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+
+    assert not fanout_warnings, (
+        "An unrelated equality predicate must not create a false FK relationship."
+    )
+
+def test_verifier_handles_multiple_fk_paths_without_false_relationships() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    sql = """
+    SELECT
+        c.customer_id,
+        SUM(a.balance) AS total_balance,
+        SUM(cd.credit_limit) AS total_credit_limit
+    FROM public.customers c
+    JOIN public.accounts a
+        ON a.customer_id = c.customer_id
+    JOIN public.cards cd
+        ON cd.customer_id = c.customer_id
+       AND cd.account_id = a.account_id
+    GROUP BY c.customer_id
+    """
+
+    result = verifier.verify(sql, catalog)
+
+    fanout_warnings = [
+        issue for issue in result.issues
+        if issue.code == "JOIN_AGGREGATION_FANOUT"
+    ]
+
+    assert result.is_valid is True
+    assert fanout_warnings, (
+        "The detector should recognize the competing account/card branches."
+    )

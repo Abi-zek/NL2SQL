@@ -32,6 +32,7 @@ from nl2sql.linking import HybridSchemaLinker
 from nl2sql.nlu import NLUExtractor
 from nl2sql.pipeline.ambiguity import AmbiguityDetector
 from nl2sql.pipeline.generator import NL2SQLPipeline
+from nl2sql.providers.base import LLMRateLimitError
 from nl2sql.providers.factory import create_embedding_provider, create_llm_provider
 from nl2sql.retrieval.retriever import SemanticContextRetriever
 from nl2sql.retrieval.store import InMemoryVectorStore
@@ -527,7 +528,21 @@ def create_app(
             skip_ambiguity_check=req.skip_ambiguity_check,
         )
         t_pipe_start = time.perf_counter()
-        resp = get_pipeline().run(nl2sql_req)
+        try:
+            resp = get_pipeline().run(nl2sql_req)
+        except LLMRateLimitError as exc:
+            retry_after = (exc.retry_after or "").strip()
+            headers = (
+                {"Retry-After": retry_after}
+                if retry_after.isdigit()
+                else None
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="LLM provider is rate limited. Please retry later.",
+                headers=headers,
+            ) from exc
+
         t_pipe_ms = (time.perf_counter() - t_pipe_start) * 1000.0
         perf_logger.info(
             "submit_query_timing status=%s catalog_ms=%.1f link_ms=%.1f pipeline_ms=%.1f total_ms=%.1f",

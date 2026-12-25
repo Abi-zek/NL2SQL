@@ -9,7 +9,13 @@ import httpx
 import numpy as np
 
 from nl2sql.config import EmbeddingPrefixMode
-from nl2sql.providers.base import ChatMessage, EmbeddingProvider, LLMProvider, LLMResponse
+from nl2sql.providers.base import (
+    ChatMessage,
+    EmbeddingProvider,
+    LLMProvider,
+    LLMRateLimitError,
+    LLMResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +110,11 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             # Some local llama.cpp/vLLM model templates reject response_format; retry cleanly without it.
             payload.pop("response_format", None)
             resp = self._client.post(url, json=payload, headers=headers)
+        if resp.status_code == 429:
+            raise LLMRateLimitError(
+                "LLM provider rate limit reached. Please retry later.",
+                retry_after=resp.headers.get("Retry-After"),
+            )
         resp.raise_for_status()
         latency_ms = (time.perf_counter() - start) * 1000.0
 

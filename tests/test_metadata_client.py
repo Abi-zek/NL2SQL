@@ -102,6 +102,8 @@ def test_map_semantic_search_and_graph_join_paths() -> None:
                 "columnName": "balance",
                 "title": "Total Account Balance",
                 "description": "Sum of active account balances",
+                "calculationFormula": "SUM(accounts.balance)",
+                "synonyms": ["total balance", "account balances"],
                 "rrfScore": 0.032,
                 "vectorSimilarity": 0.89,
             },
@@ -121,6 +123,8 @@ def test_map_semantic_search_and_graph_join_paths() -> None:
     assert len(candidates) == 2
     assert len(kg.metrics) == 1
     assert kg.metrics[0].name == "Total Account Balance"
+    assert kg.metrics[0].expression_hint == "SUM(accounts.balance)"
+    assert kg.metrics[0].synonyms == ["total balance", "account balances"]
     assert "Active Customer" in kg.glossary_terms
 
     raw_paths = [

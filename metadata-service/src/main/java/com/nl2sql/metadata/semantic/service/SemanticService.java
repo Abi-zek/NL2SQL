@@ -178,25 +178,25 @@ public class SemanticService {
         List<RankedHit> vectorHits = jdbcTemplate.query(
                 """
                 WITH approved_entities AS (
-                    SELECT 'TABLE' AS entity_type, id AS entity_id, business_name AS title, business_description AS description
+                    SELECT 'TABLE' AS entity_type, id AS entity_id, business_name AS title, business_description AS description, NULL::text AS calculation_formula, '{}'::text[] AS synonyms
                     FROM semantic_table_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'COLUMN', id, business_name, business_description
+                    SELECT 'COLUMN', id, business_name, business_description, NULL::text, '{}'::text[]
                     FROM semantic_column_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'TERM', id, term_name, definition
+                    SELECT 'TERM', id, term_name, definition, NULL::text, '{}'::text[]
                     FROM semantic_terms WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'METRIC', id, metric_name, description
+                    SELECT 'METRIC', id, metric_name, description, calculation_formula, synonyms
                     FROM semantic_metrics WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'JOIN', id, join_name, business_purpose
+                    SELECT 'JOIN', id, join_name, business_purpose, NULL::text, '{}'::text[]
                     FROM semantic_approved_joins WHERE approval_status = 'APPROVED'
                 )
                 SELECT se.entity_type, se.entity_id, se.entity_version,
                        se.catalog_table_id, cs.schema_name, ct.table_name,
                        se.catalog_column_id, cc.column_name,
-                       ae.title, ae.description,
+                       ae.title, ae.description, ae.calculation_formula, ae.synonyms,
                        (1 - (se.embedding <=> ?::vector)) AS similarity
                 FROM semantic_embeddings se
                 JOIN approved_entities ae ON ae.entity_type = se.entity_type AND ae.entity_id = se.entity_id
@@ -217,6 +217,8 @@ public class SemanticService {
                         rs.getString("column_name"),
                         rs.getString("title"),
                         rs.getString("description"),
+                        rs.getString("calculation_formula"),
+                        readTextArray(rs, "synonyms"),
                         rs.getDouble("similarity")
                 ),
                 vecLiteral, vecLiteral, limit * 2
@@ -227,27 +229,27 @@ public class SemanticService {
                 """
                 WITH approved_lexical AS (
                     SELECT 'TABLE' AS entity_type, id AS entity_id, version, catalog_table_id, NULL::bigint AS catalog_column_id,
-                           business_name AS title, business_description AS description, synonyms
+                           business_name AS title, business_description AS description, NULL::text AS calculation_formula, synonyms
                     FROM semantic_table_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
                     SELECT 'COLUMN', id, version,
                            (SELECT table_id FROM catalog_columns WHERE id = catalog_column_id),
-                           catalog_column_id, business_name, business_description, synonyms
+                           catalog_column_id, business_name, business_description, NULL::text, synonyms
                     FROM semantic_column_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'TERM', id, version, catalog_table_id, catalog_column_id, term_name, definition, synonyms
+                    SELECT 'TERM', id, version, catalog_table_id, catalog_column_id, term_name, definition, NULL::text, synonyms
                     FROM semantic_terms WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'METRIC', id, version, base_table_id, NULL::bigint, metric_name, description, synonyms
+                    SELECT 'METRIC', id, version, base_table_id, NULL::bigint, metric_name, description, calculation_formula, synonyms
                     FROM semantic_metrics WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'JOIN', id, version, source_table_id, NULL::bigint, join_name, business_purpose, '{}'::text[]
+                    SELECT 'JOIN', id, version, source_table_id, NULL::bigint, join_name, business_purpose, NULL::text, '{}'::text[]
                     FROM semantic_approved_joins WHERE approval_status = 'APPROVED'
                 )
                 SELECT al.entity_type, al.entity_id, al.version AS entity_version,
                        al.catalog_table_id, cs.schema_name, ct.table_name,
                        al.catalog_column_id, cc.column_name,
-                       al.title, al.description,
+                       al.title, al.description, al.calculation_formula, al.synonyms,
                        CASE WHEN LOWER(al.title) = LOWER(?) THEN 1.0 ELSE 0.5 END AS lex_score
                 FROM approved_lexical al
                 LEFT JOIN catalog_tables ct ON ct.id = al.catalog_table_id
@@ -269,6 +271,8 @@ public class SemanticService {
                         rs.getString("column_name"),
                         rs.getString("title"),
                         rs.getString("description"),
+                        rs.getString("calculation_formula"),
+                        readTextArray(rs, "synonyms"),
                         null
                 ),
                 query.trim(), likePattern, likePattern, likePattern, likePattern, likePattern, limit * 2
@@ -297,7 +301,7 @@ public class SemanticService {
                     h.entityType(), h.entityId(), h.entityVersion(),
                     h.catalogTableId(), h.schemaName(), h.tableName(),
                     h.catalogColumnId(), h.columnName(),
-                    h.title(), h.description(),
+                    h.title(), h.description(), h.calculationFormula(), h.synonyms(),
                     rrf, acc.vectorSimilarity, acc.vectorRank, acc.lexicalRank
             ));
         }
@@ -310,11 +314,23 @@ public class SemanticService {
         return new SemanticSearchResponse(query, queryEmbed.modelName(), candidates.size(), candidates);
     }
 
+    private static List<String> readTextArray(java.sql.ResultSet rs, String column)
+            throws java.sql.SQLException {
+        java.sql.Array value = rs.getArray(column);
+        if (value == null) {
+            return List.of();
+        }
+        try {
+            return List.of((String[]) value.getArray());
+        } finally {
+            value.free();
+        }
+    }
     private record RankedHit(
             SemanticEntityType entityType, Long entityId, int entityVersion,
             Long catalogTableId, String schemaName, String tableName,
             Long catalogColumnId, String columnName,
-            String title, String description, Double similarity
+            String title, String description, String calculationFormula, List<String> synonyms, Double similarity
     ) {
     }
 
