@@ -305,12 +305,24 @@ export default function App() {
             <h2>Natural Language Query</h2>
             <form onSubmit={handleSubmitQuestion}>
               <textarea
+                className="query-input"
                 value={question}
+                rows={4}
+                wrap="soft"
                 onChange={(e) => {
                   setQuestion(e.target.value);
+                  e.target.style.height = "auto";
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 320)}px`;
+
                   if (clarificationSessionId) {
                     setClarificationSessionId(null);
                     setClarifications({});
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    e.currentTarget.form?.requestSubmit();
                   }
                 }}
                 placeholder="Ask a question about your authorized tables..."
