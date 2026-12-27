@@ -36,7 +36,7 @@ public class JdbcExecutionService {
             JdbcConnectionManager connectionManager,
             ApprovalEnvelopeVerifier verifier,
             @Value("${nl2sql.execution.max-rows:1000}") int defaultMaxRows,
-            @Value("${nl2sql.execution.timeout-ms:15000}") int defaultTimeoutMs
+            @Value("${nl2sql.execution.timeout-ms:60000}") int defaultTimeoutMs
     ) {
         this.connectionManager = connectionManager;
         this.verifier = verifier;
@@ -212,3 +212,4 @@ public class JdbcExecutionService {
         return name.substring(idx);
     }
 }
+

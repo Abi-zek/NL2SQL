@@ -180,6 +180,59 @@ def test_cross_table_duplicate_column_resolved_by_owning_entity_without_clarific
     assert any(len(q.options) >= 2 for q in amb_questions)
 
 
+def test_account_context_resolves_transactions_amount_over_card_transactions() -> None:
+    from nl2sql.linking import HybridSchemaLinker
+    from nl2sql.nlu import NLUExtractor
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    question = "Show the top 10 customers who have spent the highest total amount through their bank accounts."
+    nlu_analysis = NLUExtractor().extract(question)
+    linking = HybridSchemaLinker().link(question, catalog, nlu_analysis=nlu_analysis)
+    retrieved = RetrievedContext(connection_id=catalog.connection_id, metadata_version=catalog.metadata_version)
+
+    issues, questions = AmbiguityDetector().detect(
+        question,
+        catalog,
+        linking,
+        retrieved,
+        nlu_analysis=nlu_analysis,
+    )
+    assert issues == []
+    assert questions == []
+    amount_cols = [c for c in linking.linked_candidates if c.column_name == "amount"]
+    assert amount_cols
+    assert amount_cols[0].table_name == "transactions"
+    if len(amount_cols) > 1:
+        assert amount_cols[0].confidence - amount_cols[1].confidence > 0.12
+
+
+def test_fk_equivalent_join_keys_never_trigger_column_clarification() -> None:
+    from nl2sql.linking import HybridSchemaLinker
+    from nl2sql.nlu import NLUExtractor
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    question = (
+        "Show me the transaction history of customers, including their names, account id, "
+        "transaction dates, transaction types, transaction amounts, and the branch where their "
+        "accounts are maintained"
+    )
+    nlu_analysis = NLUExtractor().extract(question)
+    linking = HybridSchemaLinker().link(question, catalog, nlu_analysis=nlu_analysis)
+    retrieved = RetrievedContext(connection_id=catalog.connection_id, metadata_version=catalog.metadata_version)
+
+    issues, questions = AmbiguityDetector().detect(
+        question,
+        catalog,
+        linking,
+        retrieved,
+        nlu_analysis=nlu_analysis,
+    )
+    assert issues == []
+    assert questions == []
+
+
 
 def test_possessive_pronoun_attribute_ownership_resolves_state_to_customers() -> None:
     from nl2sql.linking import HybridSchemaLinker

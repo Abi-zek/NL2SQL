@@ -25,6 +25,7 @@ def create_llm_provider(settings: NL2SQLSettings) -> LLMProvider:
         timeout_seconds=settings.llm_timeout_seconds,
         supports_json_mode=profile.supports_json_mode,
         supports_system_role=profile.supports_system_role,
+        use_ollama_native_api=settings.use_ollama_native_api,
     )
 
 

@@ -432,3 +432,132 @@ def test_openai_compatible_provider_translates_http_429_to_rate_limit_error() ->
         assert calls == 1
     finally:
         client.close()
+
+
+def test_ollama_provider_passes_configured_context_length() -> None:
+    captured_payload: dict = {}
+    captured_path: str = ""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured_path
+        captured_path = request.url.path
+        captured_payload.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "model": "ibm/granite4.2:3b",
+                "message": {
+                    "role": "assistant",
+                    "content": '{"status": "READY"}',
+                },
+                "done": True,
+                "done_reason": "stop",
+                "prompt_eval_count": 25,
+                "eval_count": 12,
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm = OpenAICompatibleLLMProvider(
+        base_url="http://localhost:11434/v1",
+        model_id="ibm/granite4.2:3b",
+        context_length=4096,
+        max_tokens=2048,
+        temperature=0.0,
+        use_ollama_native_api=True,
+        client=client,
+    )
+
+    try:
+        response = llm.generate(
+            [ChatMessage(role="user", content="Return READY")],
+            json_mode=True,
+        )
+
+        assert response.content == '{"status": "READY"}'
+        assert response.model_id == "ibm/granite4.2:3b"
+        assert response.prompt_tokens == 25
+        assert response.completion_tokens == 12
+
+        assert captured_path == "/api/chat"
+        assert captured_payload["model"] == "ibm/granite4.2:3b"
+        assert captured_payload["stream"] is False
+        assert captured_payload["think"] is False
+        assert captured_payload["format"] == "json"
+
+        assert captured_payload["options"]["num_ctx"] == 4096
+        assert captured_payload["options"]["num_predict"] == 2048
+        assert captured_payload["options"]["temperature"] == 0.0
+    finally:
+        client.close()
+
+def test_hosted_provider_does_not_receive_ollama_options() -> None:
+    captured_payload: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_payload.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "model": "hosted-model",
+                "choices": [{"message": {"content": "OK"}}],
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm = OpenAICompatibleLLMProvider(
+        base_url="https://api.example.com/v1",
+        model_id="hosted-model",
+        context_length=4096,
+        client=client,
+    )
+
+    try:
+        llm.generate([ChatMessage(role="user", content="Reply OK")])
+        assert "options" not in captured_payload
+    finally:
+        client.close()
+
+
+def test_pipeline_upgrades_pk_counts_to_distinct_when_fanout_survives_retries() -> None:
+    fanout_sql = (
+        "SELECT b.branch_name, "
+        "COUNT(DISTINCT a.customer_id) AS customer_count, "
+        "COUNT(e.employee_id) AS employee_count, "
+        "COUNT(a.account_id) AS account_count "
+        "FROM public.branches b "
+        "LEFT JOIN public.accounts a ON b.branch_id = a.branch_id "
+        "LEFT JOIN public.employees e ON b.branch_id = e.branch_id "
+        "GROUP BY b.branch_name "
+        "ORDER BY customer_count DESC"
+    )
+    payload = json.dumps({
+        "sql": fanout_sql,
+        "parameters": [],
+        "referenced_tables": ["public.branches", "public.accounts", "public.employees"],
+        "referenced_columns": [],
+        "explanation": {"summary": "Compare branches by customer, employee, and account counts."},
+    })
+
+    llm = MockLLMProvider(responses=[payload, payload, payload])
+    pipeline = NL2SQLPipeline(
+        llm_provider=llm,
+        retriever=_make_retriever(),
+        settings=NL2SQLSettings(max_correction_retries=2),
+    )
+
+    response = pipeline.run(
+        NL2SQLRequest(
+            question="Compare all bank branches based on the number of customers, employees, and accounts.",
+            catalog=make_banking_catalog(),
+            linking_result=make_sample_linking_result(),
+        )
+    )
+
+    assert response.status == PipelineStatus.SQL_READY
+    assert response.generated_sql is not None
+    sql_low = response.generated_sql.sql.lower()
+    assert "count(distinct e.employee_id)" in sql_low
+    assert "count(distinct a.account_id)" in sql_low
+    assert not any(i.code == "JOIN_AGGREGATION_FANOUT" for i in response.validation_issues)
+    assert "pre-aggregating each 1:N child table" in llm.calls[1][0].content

@@ -189,6 +189,18 @@ def create_app(
     pipeline_lock = threading.Lock()
     cached_pipeline: NL2SQLPipeline | None = pipeline
     perf_logger = logging.getLogger("nl2sql.perf")
+    perf_logger.setLevel(logging.INFO)
+    perf_logger.propagate = False
+
+    if not perf_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(
+            logging.Formatter(
+                "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+            )
+        )
+        perf_logger.addHandler(handler)
 
     def get_pipeline() -> NL2SQLPipeline:
         nonlocal cached_pipeline

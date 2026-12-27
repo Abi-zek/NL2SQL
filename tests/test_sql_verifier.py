@@ -422,3 +422,41 @@ def test_verifier_handles_multiple_fk_paths_without_false_relationships() -> Non
     assert fanout_warnings, (
         "The detector should recognize the competing account/card branches."
     )
+
+
+def test_verifier_rejects_unprojected_column_on_subquery_and_cte() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    bad_subquery_sql = (
+        "WITH branch_metrics AS ("
+        "SELECT b.branch_name, SUM(a.balance) AS total_account_balance "
+        "FROM public.branches b "
+        "LEFT JOIN (SELECT branch_id, account_id FROM public.accounts) a "
+        "ON b.branch_id = a.branch_id "
+        "GROUP BY b.branch_name"
+        ") SELECT branch_name, total_account_balance FROM branch_metrics"
+    )
+    res_sub = verifier.verify(bad_subquery_sql, catalog)
+    assert res_sub.is_valid is False
+    assert any(
+        i.code == "UNKNOWN_COLUMN" and "balance" in i.message
+        for i in res_sub.issues
+    )
+
+    bad_cte_sql = (
+        "WITH acct_summary AS ("
+        "SELECT branch_id, COUNT(DISTINCT account_id) AS account_count "
+        "FROM public.accounts GROUP BY branch_id"
+        ") SELECT b.branch_name, a.balance "
+        "FROM public.branches b "
+        "LEFT JOIN acct_summary a ON b.branch_id = a.branch_id"
+    )
+    res_cte = verifier.verify(bad_cte_sql, catalog)
+    assert res_cte.is_valid is False
+    assert any(
+        i.code == "UNKNOWN_COLUMN" and "balance" in i.message
+        for i in res_cte.issues
+    )

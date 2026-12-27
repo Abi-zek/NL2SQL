@@ -143,8 +143,25 @@ class SQLGlotVerifier:
         col_map = catalog.column_names_by_table()
 
         alias_to_table_key: dict[str, str] = {}
+        virtual_cols: dict[str, set[str] | None] = {}
         resolved_table_keys: list[str] = []
         referenced_tables: list[str] = []
+
+        for cte in tree.find_all(exp.CTE):
+            cname = (cte.alias_or_name or "").lower()
+            if not cname:
+                continue
+            tbl_alias = cte.args.get("alias")
+            explicit_cols = (
+                {c.name.lower() for c in tbl_alias.columns if c.name}
+                if isinstance(tbl_alias, exp.TableAlias) and tbl_alias.columns
+                else None
+            )
+            virtual_cols[f"__cte__:{cname}"] = (
+                explicit_cols
+                if explicit_cols
+                else self._extract_projected_columns(cte.this)
+            )
 
         for tbl in tree.find_all(exp.Table):
             raw_table = tbl.name
@@ -155,9 +172,11 @@ class SQLGlotVerifier:
 
             # CTE references look like bare Table nodes without a schema qualifier.
             if not raw_schema and bare_lower in cte_names:
+                vkey = f"__cte__:{bare_lower}"
                 alias = tbl.alias_or_name.lower()
                 if alias:
-                    alias_to_table_key[alias] = f"__cte__:{bare_lower}"
+                    alias_to_table_key[alias] = vkey
+                alias_to_table_key.setdefault(bare_lower, vkey)
                 continue
 
             candidate_key = f"{raw_schema.lower()}.{bare_lower}" if raw_schema else bare_lower
@@ -183,10 +202,12 @@ class SQLGlotVerifier:
             alias_to_table_key[bare_lower] = canonical_key
             alias_to_table_key[canonical_key] = canonical_key
 
-        # Register derived table / subquery aliases so `sub.col` does not raise UNKNOWN_QUALIFIER.
+        # Register derived table / subquery aliases and their projected columns.
         for sub in tree.find_all(exp.Subquery):
             if sub.alias:
-                alias_to_table_key.setdefault(sub.alias.lower(), f"__subquery__:{sub.alias.lower()}")
+                vkey = f"__subquery__:{sub.alias.lower()}"
+                alias_to_table_key.setdefault(sub.alias.lower(), vkey)
+                virtual_cols[vkey] = self._extract_projected_columns(sub.this)
 
         # 3. Verify columns against resolved tables (skipping CTE columns & SELECT aliases)
         select_aliases = {
@@ -194,6 +215,12 @@ class SQLGlotVerifier:
             for alias in tree.find_all(exp.Alias)
             if alias.alias
         }
+        for cte in tree.find_all(exp.CTE):
+            tbl_alias = cte.args.get("alias")
+            if isinstance(tbl_alias, exp.TableAlias):
+                for col_ident in tbl_alias.columns:
+                    if col_ident.name:
+                        select_aliases.add(col_ident.name.lower())
         referenced_columns: list[str] = []
         union_columns: set[str] = set()
         for key in resolved_table_keys:
@@ -218,6 +245,18 @@ class SQLGlotVerifier:
                     )
                     continue
                 if target_key.startswith(("__cte__:", "__subquery__:")):
+                    proj_cols = virtual_cols.get(target_key)
+                    if proj_cols is not None and col_lower not in proj_cols:
+                        issues.append(
+                            ValidationIssue(
+                                code="UNKNOWN_COLUMN",
+                                severity=ValidationSeverity.ERROR,
+                                message=(
+                                    f"Column '{col_name}' is not projected by derived table/CTE '{qualifier}'. "
+                                    f"Projected columns: {', '.join(sorted(proj_cols)) or '(none)'}."
+                                ),
+                            )
+                        )
                     continue
                 allowed_cols = col_map.get(target_key, set())
                 if col_lower not in allowed_cols:
@@ -395,10 +434,13 @@ class SQLGlotVerifier:
                 )
             )
 
-        # Reject inline string filter literals inside WHERE / HAVING comparisons.
+        # Reject inline string filter literals inside top-level WHERE / HAVING comparisons
+        # (allow string literals inside aggregate FILTER (WHERE ...) clauses).
         _PREDICATE_PARENTS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Like, exp.ILike, exp.In)
         unparameterized_literals: list[str] = []
         for clause in [*tree.find_all(exp.Where), *tree.find_all(exp.Having)]:
+            if isinstance(clause.parent, exp.Filter):
+                continue
             for lit in clause.find_all(exp.Literal):
                 if lit.is_string and isinstance(lit.parent, _PREDICATE_PARENTS):
                     val = str(lit.this)
@@ -677,6 +719,20 @@ class SQLGlotVerifier:
             ):
                 continue
 
+            if (
+                aggregate_name == "COUNT"
+                and isinstance(aggregate.this, exp.Star)
+                and children_by_parent
+            ):
+                for p_alias, c_aliases in children_by_parent.items():
+                    add_warning(
+                        aggregate,
+                        p_alias,
+                        c_aliases,
+                        "count_star_over_child_join",
+                    )
+                continue
+
             aggregate_aliases: set[str] = set()
             for column in aggregate.find_all(exp.Column):
                 alias = column.table.lower()
@@ -734,6 +790,31 @@ class SQLGlotVerifier:
                     )
 
         return issues
+
+    @staticmethod
+    def _extract_projected_columns(expr: exp.Expression | None) -> set[str] | None:
+        """Return lowercase projected column names for a CTE/Subquery, or None if wildcard (`*`)."""
+        if expr is None:
+            return None
+        target = expr
+        while isinstance(target, exp.Subquery):
+            target = target.this
+        if isinstance(target, exp.Union):
+            target = target.this
+        if not isinstance(target, exp.Select):
+            return None
+
+        projected: set[str] = set()
+        for sel_expr in target.expressions:
+            if isinstance(sel_expr, exp.Star):
+                return None
+            if isinstance(sel_expr, exp.Column) and sel_expr.name == "*":
+                return None
+            if isinstance(sel_expr, exp.Alias) and sel_expr.alias:
+                projected.add(sel_expr.alias.lower())
+            elif isinstance(sel_expr, exp.Column) and sel_expr.name:
+                projected.add(sel_expr.name.lower())
+        return projected
 
     @staticmethod
     def _direct_select_columns(select_node: exp.Select) -> list[exp.Column]:

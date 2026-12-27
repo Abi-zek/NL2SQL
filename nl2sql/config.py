@@ -1,4 +1,4 @@
-"""Configuration and model-agnostic profile registry for the NL2SQL pipeline."""
+﻿"""Configuration and model-agnostic profile registry for the NL2SQL pipeline."""
 
 from __future__ import annotations
 
@@ -132,6 +132,7 @@ class NL2SQLSettings(BaseSettings):
     llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_max_tokens: int = Field(default=1024, ge=64, le=16384)
     llm_timeout_seconds: float = Field(default=120.0, gt=0.0)
+    use_ollama_native_api: bool = False
 
     embedding_backend: EmbeddingBackend = EmbeddingBackend.LOCAL
     embedding_base_url: str = "http://localhost:8001/v1"
@@ -161,9 +162,9 @@ class NL2SQLSettings(BaseSettings):
     approval_signing_secret: str = ""
     approval_ttl_seconds: int = Field(default=300, ge=30, le=3600)
     max_execution_rows: int = Field(default=1000, ge=1, le=50000)
-    max_execution_joins: int = Field(default=6, ge=0, le=20)
+    max_execution_joins: int = Field(default=12, ge=0, le=30)
     max_execution_subquery_depth: int = Field(default=3, ge=1, le=10)
-    execution_timeout_ms: int = Field(default=15000, ge=1000, le=120000)
+    execution_timeout_ms: int = Field(default=60000, ge=1000, le=120000)
 
     def active_profile(self) -> ModelProfile:
         """Return the active ModelProfile metadata."""
@@ -185,3 +186,4 @@ class NL2SQLSettings(BaseSettings):
         if ":11434" in self.llm_base_url and profile.local_runtime_tag:
             return profile.local_runtime_tag
         return profile.default_model_id
+

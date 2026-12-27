@@ -112,6 +112,30 @@ def _explicit_table_keys(
     return explicit
 
 
+def _are_fk_equivalent_columns(options: list[str], catalog: MetadataCatalog) -> bool:
+    """Return True when all candidate columns are join-equivalent via ForeignKeyRelation edges."""
+    if len(options) < 2:
+        return False
+    adj: dict[str, set[str]] = {}
+    for fk in catalog.foreign_keys:
+        src = f"{fk.from_schema}.{fk.from_table}.{fk.from_column}".lower()
+        tgt = f"{fk.to_schema}.{fk.to_table}.{fk.to_column}".lower()
+        adj.setdefault(src, set()).add(tgt)
+        adj.setdefault(tgt, set()).add(src)
+    start = options[0].lower()
+    if start not in adj:
+        return False
+    visited: set[str] = {start}
+    stack = [start]
+    while stack:
+        cur = stack.pop()
+        for nxt in adj.get(cur, set()):
+            if nxt not in visited:
+                visited.add(nxt)
+                stack.append(nxt)
+    return all(opt.lower() in visited for opt in options[1:])
+
+
 def _is_yes_no_allowed(question: ClarificationQuestion | None) -> bool:
     if question is None:
         return False
@@ -666,6 +690,11 @@ class AmbiguityDetector:
 
         # 2. Competing candidates with close confidence after contextual ranking
         explicit_tables = _explicit_table_keys(catalog, nlu_analysis)
+        linked_table_set = {
+            f"{c.schema_name.lower()}.{c.table_name.lower()}"
+            for c in linking_result.linked_candidates
+            if c.object_type == "table"
+        }
         by_term: dict[str, list[tuple[str, float, str]]] = defaultdict(list)
         for cand in linking_result.linked_candidates:
             table_key = f"{cand.schema_name.lower()}.{cand.table_name.lower()}"
@@ -734,6 +763,40 @@ class AmbiguityDetector:
                             if ownership_candidates:
                                 candidates = ownership_candidates
 
+            # Check explicit modifier+attribute phrase in the user question (e.g. "branch city",
+            # "loan status", "card transaction amount", "ticket status") to resolve owning table by intent.
+            q_low = question.lower()
+            phrase_matched: list[tuple[str, float, str]] = []
+            for cand in candidates:
+                t_parts = cand[2].split(".")[-1]
+                sing = t_parts[:-3] + "y" if t_parts.endswith("ies") and len(t_parts) > 4 else (
+                    t_parts[:-2] if t_parts.endswith("es") and len(t_parts) > 4 else (
+                        t_parts[:-1] if t_parts.endswith("s") and len(t_parts) > 3 else t_parts
+                    )
+                )
+                owner_phrases = {t_parts.replace("_", " "), sing.replace("_", " ")}
+                if any(
+                    f"{op} {term_key}" in q_low or f"{op}'s {term_key}" in q_low
+                    for op in owner_phrases
+                ):
+                    phrase_matched.append(cand)
+            if len(phrase_matched) == 1:
+                candidates = phrase_matched
+            elif explicit_tables:
+                # Prefer candidates on tables directly connected (1-hop FK) to explicitly mentioned tables
+                # over tables multiple hops away via unmentioned intermediate tables.
+                fk_neighbors: set[str] = set()
+                for fk in catalog.foreign_keys:
+                    src = f"{fk.from_schema}.{fk.from_table}".lower()
+                    tgt = f"{fk.to_schema}.{fk.to_table}".lower()
+                    if src in explicit_tables and tgt not in explicit_tables:
+                        fk_neighbors.add(tgt)
+                    elif tgt in explicit_tables and src not in explicit_tables:
+                        fk_neighbors.add(src)
+                neighbor_cands = [c for c in candidates if c[2] in fk_neighbors]
+                if neighbor_cands and len(neighbor_cands) < len(candidates):
+                    candidates = neighbor_cands
+
             sorted_cands = sorted(candidates, key=lambda x: x[1], reverse=True)
             top_target, top_conf, _ = sorted_cands[0]
             amb_type = (
@@ -749,6 +812,26 @@ class AmbiguityDetector:
             unique_plausible = list(dict.fromkeys(plausible))
 
             if len(unique_plausible) >= 2:
+                # FK-equivalent join keys (e.g. accounts.customer_id <-> customers.customer_id,
+                # accounts.branch_id <-> branches.branch_id) have identical values in equijoins.
+                if (
+                    amb_type == AmbiguityType.MULTIPLE_COLUMN_CANDIDATES
+                    and _are_fk_equivalent_columns(unique_plausible, catalog)
+                ):
+                    continue
+                # When multiple tables are linked/needed in the same query (e.g. card_transactions + transactions)
+                # and each has a co-occurring generic measure like 'amount', both are used together — not ambiguous.
+                cooccurring_tables = explicit_tables | linked_table_set
+                if (
+                    amb_type == AmbiguityType.MULTIPLE_COLUMN_CANDIDATES
+                    and len(cooccurring_tables) >= 2
+                    and term_key in {"amount", "status", "type", "date", "balance", "id", "created_at"}
+                    and all(
+                        any(cand[0] == opt and cand[2] in cooccurring_tables for cand in sorted_cands)
+                        for opt in unique_plausible
+                    )
+                ):
+                    continue
                 options = unique_plausible[:4]
                 issue_id, qid = make_ids(amb_type, term_key, options)
                 if is_issue_resolved(qid, amb_type, term_key):

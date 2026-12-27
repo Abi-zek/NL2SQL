@@ -44,6 +44,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         timeout_seconds: float = 60.0,
         supports_json_mode: bool = True,
         supports_system_role: bool = True,
+        use_ollama_native_api: bool = False,
         client: httpx.Client | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -55,6 +56,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         self._context_length = context_length
         self._supports_json_mode = supports_json_mode
         self._supports_system_role = supports_system_role
+        self._use_ollama_native_api = use_ollama_native_api
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout_seconds)
 
@@ -84,6 +86,96 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             non_system = [{"role": "user", "content": "\n\n".join(system_parts)}]
         return non_system
 
+    def _generate_ollama_native(
+        self,
+        messages: list[ChatMessage],
+        *,
+        json_mode: bool,
+        temperature: float | None,
+        max_tokens: int | None,
+    ) -> LLMResponse:
+        """Generate through Ollama /api/chat with explicit runtime options."""
+        base_url = self._base_url
+        if base_url.endswith("/v1"):
+            base_url = base_url[:-3]
+
+        url = f"{base_url}/api/chat"
+        payload: dict[str, Any] = {
+            "model": self._model_id,
+            "messages": self._prepare_messages(messages),
+            "stream": False,
+            "think": False,
+            "options": {
+                "num_ctx": self._context_length or 4096,
+                "num_predict": (
+                    self._default_max_tokens if max_tokens is None else max_tokens
+                ),
+                "temperature": (
+                    self._default_temperature if temperature is None else temperature
+                ),
+            },
+        }
+
+        if json_mode and self._supports_json_mode:
+            payload["format"] = "json"
+
+        start = time.perf_counter()
+        resp: httpx.Response | None = None
+
+        for attempt in range(3):
+            try:
+                resp = self._client.post(url, json=payload)
+            except httpx.TimeoutException:
+                if attempt == 2:
+                    raise
+                time.sleep(min(4.0, 0.75 * (2**attempt)))
+                continue
+
+            if resp.status_code in {429, 502, 503, 504} and attempt < 2:
+                if resp.status_code == 429:
+                    retry_after = resp.headers.get("Retry-After")
+                    if retry_after:
+                        try:
+                            if float(retry_after) > 15:
+                                break
+                        except ValueError:
+                            pass
+                time.sleep(1.0 * (2**attempt))
+                continue
+            break
+
+        assert resp is not None
+
+        if resp.status_code == 429:
+            retry_after = resp.headers.get("Retry-After")
+            suffix = f" (retry after {retry_after}s)" if retry_after else ""
+            raise LLMRateLimitError(
+                f"LLM provider rate limit reached{suffix}. Please retry later.",
+                retry_after=retry_after,
+            )
+
+        resp.raise_for_status()
+        data = resp.json()
+        message = data.get("message") or {}
+        content = message.get("content", "")
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(
+                "Ollama returned an empty assistant message. "
+                f"Response metadata: done_reason={data.get('done_reason')}, "
+                f"thinking_present={bool(message.get('thinking'))}"
+            )
+
+        latency_ms = (time.perf_counter() - start) * 1000.0
+
+        return LLMResponse(
+            content=content,
+            model_id=data.get("model", self._model_id),
+            prompt_tokens=int(data.get("prompt_eval_count", 0)),
+            completion_tokens=int(data.get("eval_count", 0)),
+            latency_ms=round(latency_ms, 2),
+        )
+
     def generate(
         self,
         messages: list[ChatMessage],
@@ -92,28 +184,67 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> LLMResponse:
+        if self._use_ollama_native_api:
+            return self._generate_ollama_native(
+                messages,
+                json_mode=json_mode,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
         payload: dict[str, Any] = {
             "model": self._model_id,
             "messages": self._prepare_messages(messages),
             "temperature": self._default_temperature if temperature is None else temperature,
             "max_tokens": self._default_max_tokens if max_tokens is None else max_tokens,
         }
+
         if json_mode and self._supports_json_mode:
             payload["response_format"] = {"type": "json_object"}
 
         headers = {"Authorization": f"Bearer {self._api_key}"}
         url = f"{self._base_url}/chat/completions"
 
+        max_retries = 2
         start = time.perf_counter()
-        resp = self._client.post(url, json=payload, headers=headers)
-        if resp.status_code == 400 and "response_format" in payload:
-            # Some local llama.cpp/vLLM model templates reject response_format; retry cleanly without it.
-            payload.pop("response_format", None)
-            resp = self._client.post(url, json=payload, headers=headers)
+        resp: httpx.Response | None = None
+        for attempt in range(max_retries + 1):
+            try:
+                resp = self._client.post(url, json=payload, headers=headers)
+            except httpx.TimeoutException:
+                if attempt >= max_retries:
+                    raise
+                time.sleep(min(4.0, 0.75 * (2**attempt)))
+                continue
+
+            if resp.status_code == 400 and "response_format" in payload:
+                # Some local llama.cpp/vLLM model templates reject response_format; retry cleanly without it.
+                payload.pop("response_format", None)
+                resp = self._client.post(url, json=payload, headers=headers)
+
+            if resp.status_code in {429, 502, 503, 504} and attempt < max_retries:
+                retry_after_raw = (resp.headers.get("Retry-After") or "").strip()
+                if retry_after_raw:
+                    try:
+                        retry_after_val = float(retry_after_raw)
+                    except ValueError:
+                        retry_after_val = None
+                    if retry_after_val is not None and retry_after_val > 15.0:
+                        break
+                    delay = retry_after_val if retry_after_val is not None else 1.0 * (2**attempt)
+                else:
+                    delay = 1.0 * (2**attempt)
+                time.sleep(max(0.25, min(15.0, delay)))
+                continue
+            break
+
+        assert resp is not None
         if resp.status_code == 429:
+            retry_after_hdr = resp.headers.get("Retry-After")
+            suffix = f" (retry after {retry_after_hdr}s)" if retry_after_hdr else ""
             raise LLMRateLimitError(
-                "LLM provider rate limit reached. Please retry later.",
-                retry_after=resp.headers.get("Retry-After"),
+                f"LLM provider rate limit reached{suffix}. Please retry later.",
+                retry_after=retry_after_hdr,
             )
         resp.raise_for_status()
         latency_ms = (time.perf_counter() - start) * 1000.0

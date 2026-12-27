@@ -29,4 +29,4 @@ nl2sql:
     signing-secret: ${NL2SQL_APPROVAL_SIGNING_SECRET:}
   execution:
     max-rows: ${NL2SQL_MAX_EXECUTION_ROWS:1000}
-    timeout-ms: ${NL2SQL_EXECUTION_TIMEOUT_MS:15000}
+    timeout-ms: ${NL2SQL_EXECUTION_TIMEOUT_MS:60000}

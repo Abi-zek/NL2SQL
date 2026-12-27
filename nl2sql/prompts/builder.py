@@ -79,8 +79,8 @@ class PromptBuilder:
             linked_lines = [
                 f"- '{c.entity_text}' -> {c.schema_name}.{c.table_name}"
                 + (f".{c.column_name}" if c.column_name else "")
-                + f" ({c.object_type}, confidence={c.confidence:.2f}, source={c.source})"
-                for c in linking_result.linked_candidates
+                + f" ({c.object_type}, conf={c.confidence:.2f})"
+                for c in linking_result.linked_candidates[:15]
             ]
             sections.append("### LINKED ENTITIES\n" + "\n".join(linked_lines))
 
@@ -278,7 +278,9 @@ class PromptBuilder:
             "LINKED ENTITIES and VERIFIED JOIN PATHS; do not add unnecessary JOINs) and use "
             "schema-qualified table names (e.g., schema.table) with explicit JOIN ... ON conditions.\n"
             "4. When joining 2+ tables, ALWAYS qualify columns with table aliases (e.g., a.status, c.city) "
-            "to prevent ambiguous column errors.\n"
+            "to prevent ambiguous column errors. To prevent 1:N join fanout/double-counting when aggregating "
+            "across multiple child tables, pre-aggregate each child table in its own CTE (grouped by its join key) "
+            "before joining, and use COUNT(DISTINCT ...) rather than COUNT(*) across 1:N joins.\n"
             "5. ALWAYS parameterize user-provided string/date/threshold filter values in WHERE/HAVING "
             "using :param_name placeholders (never inline string literals like 'Active' or 'EMEA') "
             "and declare each in `parameters`. Domain flags from BUSINESS DEFINITIONS & GLOSSARY "
@@ -375,9 +377,13 @@ class PromptBuilder:
             "independent unless the question explicitly scopes them together.\n"
             "3. Check every table alias (e.g., if `l` aliases `public.loans`, use `l.loan_type`, "
             "never `lp.loan_type`). Follow any column-location hints in VERIFICATION ERRORS.\n"
-            "4. Generate a single read-only SELECT/WITH query using :param_name placeholders for "
+            "4. If VERIFICATION ERRORS include JOIN_AGGREGATION_FANOUT, you MUST eliminate the fanout by "
+            "pre-aggregating each 1:N child table in its own CTE grouped by its join key before joining "
+            "to the parent table (use LEFT JOIN + COALESCE(..., 0) to keep parent rows with zero matches), "
+            "and use COUNT(DISTINCT child.pk) for distinct entity counts.\n"
+            "5. Generate a single read-only SELECT/WITH query using :param_name placeholders for "
             "string filter literals (and matching entries in `parameters`).\n"
-            "5. Return ONLY raw JSON matching this exact schema:\n"
+            "6. Return ONLY raw JSON matching this exact schema:\n"
             "{\n"
             '  "sql": "SELECT ...",\n'
             '  "parameters": [{"name": "param_name", "value": "val", "data_type": "text"}],\n'

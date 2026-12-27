@@ -103,7 +103,7 @@ class HybridSchemaLinker:
         retriever: SemanticContextRetriever | None = None,
         metadata_client: MetadataServiceClient | None = None,
         table_name_to_id: dict[str, int] | None = None,
-        max_candidates: int = 12,
+        max_candidates: int = 32,
         min_confidence: float = 0.35,
     ) -> None:
         self._nlu = nlu_extractor or NLUExtractor()
@@ -226,7 +226,7 @@ class HybridSchemaLinker:
             kg_context = kg_context.model_copy(update={"verified_join_paths": join_paths})
 
         # 6. Identify unresolved metric terms that did not link cleanly
-        unresolved_terms = self._find_unresolved_metrics(analysis, verified_candidates, kg_context)
+        unresolved_terms = self._find_unresolved_metrics(analysis, verified_candidates, kg_context, catalog=catalog)
         overall_conf = self._compute_overall_confidence(verified_candidates, unresolved_terms)
 
         return SchemaLinkingResult(
@@ -321,6 +321,15 @@ class HybridSchemaLinker:
             if tbl.qualified_name.lower() in explicit_tables
             for col in tbl.columns
         }
+        direct_fk_neighbors: set[str] = set()
+        if explicit_tables:
+            for fk in catalog.foreign_keys:
+                src = f"{fk.from_schema}.{fk.from_table}".lower()
+                tgt = f"{fk.to_schema}.{fk.to_table}".lower()
+                if src in explicit_tables and tgt not in explicit_tables:
+                    direct_fk_neighbors.add(tgt)
+                elif tgt in explicit_tables and src not in explicit_tables:
+                    direct_fk_neighbors.add(src)
 
         # Find qualified metric phrases with exact physical column matches.
         matched_metric_columns: set[frozenset[str]] = set()
@@ -417,7 +426,10 @@ class HybridSchemaLinker:
                 if is_explicit_table:
                     c_score = min(0.99, c_score + 0.08)
                 elif explicit_tables:
-                    c_score = max(0.35, c_score - 0.22)
+                    if tbl.qualified_name.lower() in direct_fk_neighbors:
+                        c_score = max(0.35, c_score - 0.08)
+                    else:
+                        c_score = max(0.35, c_score - 0.22)
 
                 # Suppress generic columns when a qualified metric
                 # has an exact matching physical column elsewhere.
@@ -521,15 +533,32 @@ class HybridSchemaLinker:
         analysis: NLUAnalysis,
         verified: list[LinkedCandidate],
         kg_context: KnowledgeGraphContext,
+        *,
+        catalog: MetadataCatalog | None = None,
     ) -> list[str]:
         if not analysis.entities:
             return []
         matched_tokens: set[str] = set()
+        linked_table_keys: set[str] = set()
         for c in verified:
+            linked_table_keys.add(f"{c.schema_name.lower()}.{c.table_name.lower()}")
             matched_tokens.update(_normalize_tokens(c.entity_text))
             matched_tokens.update(_normalize_tokens(c.table_name))
             if c.column_name:
                 matched_tokens.update(_normalize_tokens(c.column_name))
+        if catalog is not None:
+            for tbl in catalog.tables:
+                matched_tokens.update(_normalize_tokens(tbl.table_name))
+                matched_tokens.update(_normalize_tokens(tbl.description))
+                for syn in tbl.synonyms:
+                    matched_tokens.update(_normalize_tokens(syn))
+                for col in tbl.columns:
+                    matched_tokens.update(_normalize_tokens(col.name))
+                    matched_tokens.update(_normalize_tokens(col.description))
+                    for syn in col.synonyms:
+                        matched_tokens.update(_normalize_tokens(syn))
+                    for sv in col.sample_values:
+                        matched_tokens.update(_normalize_tokens(str(sv)))
         for m in kg_context.metrics:
             matched_tokens.update(_normalize_tokens(m.name))
             for synonym in m.synonyms:
@@ -537,12 +566,36 @@ class HybridSchemaLinker:
         for term in kg_context.glossary_terms:
             matched_tokens.update(_normalize_tokens(term))
 
+        # Common financial/analytical synonyms grounded when underlying measure columns exist
+        if "amount" in matched_tokens or "balance" in matched_tokens:
+            matched_tokens.update({"spending", "spend", "volume", "exposure", "value"})
+        if "transaction_type" in matched_tokens or "transactions" in matched_tokens or "transaction" in matched_tokens:
+            matched_tokens.update({"withdrawal", "withdrawals", "deposit", "deposits"})
+        if any(t in matched_tokens for t in ("date", "timestamp", "time", "hours", "days", "created_at", "resolved_at")):
+            matched_tokens.update({"time", "duration", "days", "hours"})
+        if "is_fraud" in matched_tokens or "fraud" in matched_tokens:
+            matched_tokens.update({"fraud", "fraudulent", "legitimate"})
+
+        calc_words = {
+            "sum", "count", "avg", "average", "min", "max", "minimum", "maximum",
+            "total", "percentage", "pct", "percent", "growth", "difference", "diff",
+            "deviation", "stddev", "ratio", "share", "contribution", "its", "per",
+            "each", "all", "overall", "combined", "cumulative", "remaining",
+            "outstanding", "number", "rank", "ranking", "top", "bottom", "change",
+            "rate",
+        }
+
         unresolved: list[str] = []
         for ent in analysis.entities:
             if ent.entity_type != "metric":
                 continue
-            ent_tokens = _normalize_tokens(ent.text)
-            if ent_tokens and not (ent_tokens & matched_tokens):
+            cleaned_text = re.sub(r"^(?:SUM|COUNT|AVG|MIN|MAX)\s*\((.*)\)$", r"\1", ent.text.strip(), flags=re.IGNORECASE)
+            ent_tokens = _normalize_tokens(cleaned_text)
+            domain_tokens = ent_tokens - calc_words
+            if not domain_tokens:
+                # Pure calculation expression (e.g. "its percentage", "growth percentage")
+                continue
+            if not (domain_tokens & matched_tokens):
                 unresolved.append(ent.text)
         return unresolved
 
