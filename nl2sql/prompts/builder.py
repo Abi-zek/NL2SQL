@@ -53,7 +53,18 @@ class PromptBuilder:
         examples = [c.chunk.text for c in retrieved.chunks if c.chunk.chunk_type == ChunkType.FEW_SHOT_EXAMPLE]
 
         if tables:
-            sections.append("### VERIFIED TABLES & COLUMNS\n" + "\n\n".join(tables))
+            joined_tables = "\n\n".join(tables)
+            if len(joined_tables) > 12000 and len(tables) > 3:
+                # Keep top-ranked tables within LLM payload/context budget
+                kept: list[str] = []
+                total_len = 0
+                for t_text in tables:
+                    if kept and total_len + len(t_text) > 12000:
+                        break
+                    kept.append(t_text)
+                    total_len += len(t_text)
+                joined_tables = "\n\n".join(kept)
+            sections.append("### VERIFIED TABLES & COLUMNS\n" + joined_tables)
         elif catalog.tables:
             # Fallback to compact catalog listing if retriever returned zero table chunks.
             fallback = [
@@ -158,19 +169,31 @@ class PromptBuilder:
             "You are an enterprise NL2SQL generator. Follow every rule strictly:\n"
             "1. Generate ONLY a single read-only SELECT (or WITH ... SELECT) statement.\n"
             "2. Never invent tables, columns, or relationships. Only reference tables listed as "
-            "'Table:' entries in VERIFIED TABLES & COLUMNS (ignore Foreign Keys pointing to unlisted "
-            "tables unless that target table is also in VERIFIED TABLES & COLUMNS).\n"
+            "'Table:' entries in VERIFIED TABLES & COLUMNS or bridge tables referenced in VERIFIED "
+            "JOIN PATHS.\n"
             "3. Use ONLY the minimal tables needed to answer the question (prefer tables in "
             "LINKED ENTITIES and VERIFIED JOIN PATHS; do not add unnecessary JOINs) and use "
             "schema-qualified table names (e.g., schema.table) with explicit JOIN ... ON conditions.\n"
+            "3b. Always follow the COMPLETE join path to the entity requested by the user and GROUP BY "
+            "that requested entity (e.g., for 'customers with the highest number of fraudulent "
+            "transactions', traverse card_transactions -> cards -> customers and GROUP BY customer_id, "
+            "name — never stop at an intermediate key like card_id).\n"
             "4. When joining 2+ tables, ALWAYS qualify columns with table aliases (e.g., a.status, c.city) "
             "to prevent ambiguous column errors.\n"
-            "5. ALWAYS parameterize user-provided string/date/threshold filter values in WHERE/HAVING "
+            "4b. AVOID JOIN FANOUT (row multiplication): never compute SUM() or AVG() on a column from a "
+            "parent (one-side) table in the same SELECT that joins a 1-to-many child table (e.g., joining "
+            "loans to loan_payments and doing SUM(l.loan_amount)). Instead, pre-aggregate the parent and "
+            "child measures separately in CTEs (WITH loan_totals AS (...), payment_totals AS (...)) at the "
+            "target grain (e.g., customer_id), then join the CTEs together.\n"
+            "5. For simple single-table retrieval queries asking for all records/details without "
+            "specific column names or aggregations (e.g., 'show all branches', 'list loans'), "
+            "use `SELECT *` (or `SELECT t.*` when aliased) instead of listing every column.\n"
+            "6. ALWAYS parameterize user-provided string/date/threshold filter values in WHERE/HAVING "
             "using :param_name placeholders (never inline string literals like 'Active' or 'EMEA') "
             "and declare each in `parameters`. Domain flags from BUSINESS DEFINITIONS & GLOSSARY "
             "(e.g., is_fraud = 1) may stay as defined. If no filter parameters exist, set `parameters` to [].\n"
-            f"6. {dialect_rule}\n"
-            "7. Return ONLY raw JSON matching this exact schema (no extra commentary):\n"
+            f"7. {dialect_rule}\n"
+            "8. Return ONLY raw JSON matching this exact schema (no extra commentary):\n"
             "{\n"
             '  "sql": "SELECT g.region_name, SUM(s.net_sales_amount) AS total_revenue FROM public.fact_sales s JOIN public.dim_geography g ON s.region_id = g.region_id WHERE g.region_name = :region_name GROUP BY g.region_name",\n'
             '  "parameters": [{"name": "region_name", "value": "EMEA", "data_type": "text"}],\n'

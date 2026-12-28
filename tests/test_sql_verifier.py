@@ -140,3 +140,40 @@ def test_verifier_enforces_parameterization_subqueries_and_select_into() -> None
     )
     assert hint_res.is_valid is False
     assert any("public.fact_sales" in i.message for i in hint_res.issues)
+
+
+def test_verifier_flags_join_fanout_and_accepts_cte_solution() -> None:
+    from tests.fixtures.banking_context import make_banking_catalog
+
+    catalog = make_banking_catalog()
+    verifier = SQLGlotVerifier()
+
+    fanout_sql = (
+        "SELECT c.customer_id, c.name, SUM(l.loan_amount) AS loan_amount, "
+        "SUM(lp.amount_paid) AS total_amount_paid "
+        "FROM public.customers c "
+        "JOIN public.loans l ON l.customer_id = c.customer_id "
+        "LEFT JOIN public.loan_payments lp ON lp.loan_id = l.loan_id "
+        "GROUP BY c.customer_id, c.name"
+    )
+    bad_res = verifier.verify(fanout_sql, catalog)
+    assert bad_res.is_valid is False
+    assert any(i.code == "JOIN_FANOUT_RISK" for i in bad_res.issues)
+
+    cte_sql = (
+        "WITH loan_totals AS ("
+        "  SELECT l.customer_id, SUM(l.loan_amount) AS loan_amount "
+        "  FROM public.loans l GROUP BY l.customer_id"
+        "), payment_totals AS ("
+        "  SELECT l.customer_id, SUM(lp.amount_paid) AS total_amount_paid "
+        "  FROM public.loans l "
+        "  LEFT JOIN public.loan_payments lp ON lp.loan_id = l.loan_id "
+        "  GROUP BY l.customer_id"
+        ") "
+        "SELECT c.customer_id, c.name, lt.loan_amount, pt.total_amount_paid "
+        "FROM public.customers c "
+        "JOIN loan_totals lt ON lt.customer_id = c.customer_id "
+        "LEFT JOIN payment_totals pt ON pt.customer_id = c.customer_id"
+    )
+    good_res = verifier.verify(cte_sql, catalog)
+    assert good_res.is_valid is True, good_res.issues

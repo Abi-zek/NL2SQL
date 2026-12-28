@@ -179,18 +179,39 @@ def create_app(
     nlu = NLUExtractor()
     linker = schema_linker or HybridSchemaLinker(nlu_extractor=nlu, metadata_client=metadata_client)
 
+    _cached_pipeline: NL2SQLPipeline | None = pipeline
+
     def get_pipeline() -> NL2SQLPipeline:
-        if pipeline is not None:
-            return pipeline
+        nonlocal _cached_pipeline
+        if _cached_pipeline is not None:
+            return _cached_pipeline
         embedder = create_embedding_provider(cfg)
         store = InMemoryVectorStore(dimensions=embedder.dimensions)
         retriever = SemanticContextRetriever(embedder, store, default_top_k=cfg.retrieval_top_k)
-        return NL2SQLPipeline(llm_provider=create_llm_provider(cfg), retriever=retriever, settings=cfg)
+        _cached_pipeline = NL2SQLPipeline(
+            llm_provider=create_llm_provider(cfg),
+            retriever=retriever,
+            settings=cfg,
+        )
+        return _cached_pipeline
 
     def load_catalog(connection_id: str) -> MetadataCatalog:
         if catalog_provider is not None:
             return catalog_provider(connection_id)
-        return metadata_client.fetch_metadata_catalog(connection_id=connection_id)
+        catalog = metadata_client.fetch_metadata_catalog(connection_id=connection_id)
+        # Overlay APPROVED semantic descriptions, synonyms, and approved joins when semantic DB is reachable.
+        if cfg.app_db_dsn.strip():
+            try:
+                from nl2sql.semantic import enrich_catalog_from_postgres
+                base_dsn = cfg.app_db_dsn.rsplit("/", 1)[0]
+                if connection_id == "conn-nabfid":
+                    cat_dsn, sem_dsn = f"{base_dsn}/nabfid_catalog", f"{base_dsn}/nabfid_semantic"
+                else:
+                    cat_dsn, sem_dsn = f"{base_dsn}/bankcorp_catalog", f"{base_dsn}/bankcorp_semantic"
+                catalog = enrich_catalog_from_postgres(catalog, catalog_dsn=cat_dsn, semantic_dsn=sem_dsn)
+            except Exception:
+                pass
+        return catalog
 
     def run_remote_execution(envelope: VerifiedExecutionEnvelope) -> dict[str, Any]:
         if executor_fn is not None:
@@ -387,7 +408,9 @@ def create_app(
         if catalog_provider is None:
             try:
                 from nl2sql.clients import CatalogMapper
-                table_id_map = CatalogMapper.build_table_id_map(metadata_client.get_catalog_tables())
+                table_id_map = CatalogMapper.build_table_id_map(
+                    metadata_client.get_catalog_tables(connection_id=req.connection_id)
+                )
             except Exception:
                 table_id_map = {}
         linking_result = linker.link(req.question, catalog, table_name_to_id=table_id_map or None)
@@ -399,7 +422,38 @@ def create_app(
             few_shot_examples=req.few_shot_examples,
             skip_ambiguity_check=req.skip_ambiguity_check,
         )
-        resp = get_pipeline().run(nl2sql_req)
+        try:
+            resp = get_pipeline().run(nl2sql_req)
+        except httpx.HTTPStatusError as exc:
+            detail = f"LLM provider error ({exc.response.status_code}): {exc.response.text[:300]}"
+            audit.log(
+                AuditEventType.FAIL,
+                user_id=user.user_id,
+                session_id=user.session_id,
+                connection_id=req.connection_id,
+                outcome="FAILED",
+                details={"error": detail},
+            )
+            return SubmitQueryResponse(
+                status=PipelineStatus.FAILED.value,
+                dialect=catalog.dialect,
+                error_message=detail,
+            )
+        except httpx.HTTPError as exc:
+            detail = f"LLM provider connection error: {exc}"
+            audit.log(
+                AuditEventType.FAIL,
+                user_id=user.user_id,
+                session_id=user.session_id,
+                connection_id=req.connection_id,
+                outcome="FAILED",
+                details={"error": detail},
+            )
+            return SubmitQueryResponse(
+                status=PipelineStatus.FAILED.value,
+                dialect=catalog.dialect,
+                error_message=detail,
+            )
 
         if resp.status == PipelineStatus.NEEDS_CLARIFICATION:
             audit.log(

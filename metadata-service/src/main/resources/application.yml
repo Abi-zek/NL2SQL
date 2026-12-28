@@ -5,16 +5,17 @@ spring:
   application:
     name: metadata-service
   datasource:
-    url: ${METADATA_DB_URL:jdbc:postgresql://localhost:5432/bankcorp}
+    url: ${METADATA_DB_URL:jdbc:postgresql://localhost:5432/bankcorp_catalog}
     username: ${METADATA_DB_USERNAME:postgres}
     password: ${METADATA_DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
 
 nl2sql:
-  neo4j:
-    uri: ${NEO4J_URI:bolt://localhost:7687}
-    username: ${NEO4J_USERNAME:neo4j}
-    password: ${NEO4J_PASSWORD:}
+  semantic-db:
+    url: ${SEMANTIC_DB_URL:jdbc:postgresql://localhost:5432/bankcorp_semantic}
+    username: ${SEMANTIC_DB_USERNAME:${METADATA_DB_USERNAME:postgres}}
+    password: ${SEMANTIC_DB_PASSWORD:${METADATA_DB_PASSWORD:}}
+    driver-class-name: org.postgresql.Driver
   embedding:
     url: ${EMBEDDING_SERVICE_URL:http://localhost:8001}
   target-db:
@@ -30,3 +31,18 @@ nl2sql:
   execution:
     max-rows: ${NL2SQL_MAX_EXECUTION_ROWS:1000}
     timeout-ms: ${NL2SQL_EXECUTION_TIMEOUT_MS:15000}
+  connections:
+    conn-nabfid:
+      target-db:
+        url: ${NABFID_TARGET_DB_URL:jdbc:postgresql://localhost:5432/NaBFID}
+        username: ${NABFID_TARGET_DB_USERNAME:${TARGET_DB_USERNAME:postgres}}
+        password: ${NABFID_TARGET_DB_PASSWORD:${TARGET_DB_PASSWORD:}}
+        schema-pattern: dwh
+      catalog-db:
+        url: ${NABFID_CATALOG_DB_URL:jdbc:postgresql://localhost:5432/nabfid_catalog}
+        username: ${NABFID_CATALOG_DB_USERNAME:${METADATA_DB_USERNAME:postgres}}
+        password: ${NABFID_CATALOG_DB_PASSWORD:${METADATA_DB_PASSWORD:}}
+      semantic-db:
+        url: ${NABFID_SEMANTIC_DB_URL:jdbc:postgresql://localhost:5432/nabfid_semantic}
+        username: ${NABFID_SEMANTIC_DB_USERNAME:${SEMANTIC_DB_USERNAME:${METADATA_DB_USERNAME:postgres}}}
+        password: ${NABFID_SEMANTIC_DB_PASSWORD:${SEMANTIC_DB_PASSWORD:${METADATA_DB_PASSWORD:}}}

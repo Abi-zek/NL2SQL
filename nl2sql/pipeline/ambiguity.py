@@ -97,6 +97,12 @@ class AmbiguityDetector:
             )
 
         # 2. Competing candidates with close confidence for the same entity_text
+        linked_table_conf: dict[str, float] = {}
+        for cand in linking_result.linked_candidates:
+            if cand.object_type == "table":
+                tkey = f"{cand.schema_name}.{cand.table_name}".lower()
+                linked_table_conf[tkey] = max(linked_table_conf.get(tkey, 0.0), cand.confidence)
+
         by_term: dict[str, list[tuple[str, float]]] = defaultdict(list)
         for cand in linking_result.linked_candidates:
             target = (
@@ -113,6 +119,12 @@ class AmbiguityDetector:
             top_target, top_conf = sorted_cands[0]
             second_target, second_conf = sorted_cands[1]
             if top_target != second_target and abs(top_conf - second_conf) <= 0.12:
+                # If this is a column tie, check if one candidate's table is clearly linked in the query
+                if top_target.count(".") >= 2 and second_target.count(".") >= 2:
+                    top_tbl = ".".join(top_target.split(".")[:2]).lower()
+                    sec_tbl = ".".join(second_target.split(".")[:2]).lower()
+                    if linked_table_conf.get(top_tbl, 0.0) >= 0.70 and linked_table_conf.get(sec_tbl, 0.0) < 0.50:
+                        continue
                 issue_id = f"amb_multi_{term_key.replace(' ', '_')}"
                 qid = f"clarify_{issue_id}"
                 options = [t for t, _ in sorted_cands[:4]]

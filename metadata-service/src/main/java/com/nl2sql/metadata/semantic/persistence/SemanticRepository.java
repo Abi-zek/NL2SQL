@@ -10,6 +10,7 @@ import com.nl2sql.metadata.semantic.model.SemanticMetric;
 import com.nl2sql.metadata.semantic.model.SemanticTableMetadata;
 import com.nl2sql.metadata.semantic.model.SemanticTerm;
 import com.nl2sql.metadata.semantic.model.SemanticVersionRecord;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -26,16 +27,22 @@ import java.util.NoSuchElementException;
 public class SemanticRepository {
 
     private final JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate catalogJdbcTemplate;
     private final ObjectMapper objectMapper;
 
-    public SemanticRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
+    public SemanticRepository(
+            @Qualifier("semanticJdbcTemplate") JdbcTemplate jdbcTemplate,
+            JdbcTemplate catalogJdbcTemplate,
+            ObjectMapper objectMapper
+    ) {
         this.jdbcTemplate = jdbcTemplate;
+        this.catalogJdbcTemplate = catalogJdbcTemplate;
         this.objectMapper = objectMapper;
     }
 
     // --- Referential integrity helpers ---
     public void assertCatalogTableExists(Long catalogTableId) {
-        Integer count = jdbcTemplate.queryForObject(
+        Integer count = catalogJdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM catalog_tables WHERE id = ? AND is_active = TRUE",
                 Integer.class, catalogTableId
         );
@@ -45,7 +52,7 @@ public class SemanticRepository {
     }
 
     public void assertCatalogColumnExists(Long catalogColumnId) {
-        Integer count = jdbcTemplate.queryForObject(
+        Integer count = catalogJdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM catalog_columns WHERE id = ? AND is_active = TRUE",
                 Integer.class, catalogColumnId
         );
@@ -55,7 +62,7 @@ public class SemanticRepository {
     }
 
     public Long findTableIdForColumn(Long catalogColumnId) {
-        return jdbcTemplate.queryForObject(
+        return catalogJdbcTemplate.queryForObject(
                 "SELECT table_id FROM catalog_columns WHERE id = ?",
                 Long.class, catalogColumnId
         );

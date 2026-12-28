@@ -10,6 +10,21 @@ from nl2sql.contracts.upstream import (
 )
 
 
+def _compact_type(dtype: str) -> str:
+    d = dtype.lower()
+    if d.startswith("character varying"):
+        return "varchar"
+    if d.startswith("timestamp"):
+        return "timestamp"
+    if d == "integer" or d == "int4":
+        return "int"
+    return dtype
+
+
+_AUDIT_PREFIXES = ("edw_", "lchg_", "rcre_")
+_AUDIT_NAMES = {"hashkey", "ts_cnt", "del_flg", "entity_cre_flg", "tmdate"}
+
+
 def _format_table_chunk(table: TableMetadata, catalog: MetadataCatalog) -> str:
     lines = [f"Table: {table.qualified_name} ({table.table_type})"]
     if table.description:
@@ -17,24 +32,54 @@ def _format_table_chunk(table: TableMetadata, catalog: MetadataCatalog) -> str:
     if table.synonyms:
         lines.append(f"Synonyms: {', '.join(table.synonyms)}")
 
-    lines.append("Columns:")
-    for col in table.columns:
-        flags: list[str] = []
-        if col.is_primary_key:
-            flags.append("PK")
-        if col.is_foreign_key:
-            flags.append("FK")
-        if not col.nullable:
-            flags.append("NOT NULL")
-        flag_str = f" [{', '.join(flags)}]" if flags else ""
-        desc = f" - {col.description}" if col.description else ""
-        syn = f" (synonyms: {', '.join(col.synonyms)})" if col.synonyms else ""
-        samples = (
-            f" (samples: {', '.join(repr(s) for s in col.sample_values[:3])})"
-            if col.sample_values
-            else ""
-        )
-        lines.append(f"  - {col.name}: {col.data_type}{flag_str}{desc}{syn}{samples}")
+    if len(table.columns) > 25:
+        key_cols = []
+        other_cols = []
+        for col in table.columns:
+            low = col.name.lower()
+            is_audit = (low in _AUDIT_NAMES or low.startswith(_AUDIT_PREFIXES)) and not (
+                col.is_primary_key or col.is_foreign_key
+            )
+            has_semantics = bool(col.description or col.synonyms or col.sample_values)
+            if not is_audit and (col.is_primary_key or col.is_foreign_key or has_semantics or len(key_cols) < 35):
+                key_cols.append(col)
+            else:
+                other_cols.append(col)
+
+        lines.append("Key Columns:")
+        for col in key_cols[:40]:
+            flags: list[str] = []
+            if col.is_primary_key:
+                flags.append("PK")
+            if col.is_foreign_key:
+                flags.append("FK")
+            flag_str = f" [{'/'.join(flags)}]" if flags else ""
+            desc = f" - {col.description}" if col.description else ""
+            samples = f" (samples: {', '.join(repr(s) for s in col.sample_values[:3])})" if col.sample_values else ""
+            lines.append(f"  - {col.name}: {_compact_type(col.data_type)}{flag_str}{desc}{samples}")
+        if len(key_cols) > 40:
+            other_cols = key_cols[40:] + other_cols
+        if other_cols:
+            lines.append("Other Columns: " + ", ".join(f"{c.name}({_compact_type(c.data_type)})" for c in other_cols))
+    else:
+        lines.append("Columns:")
+        for col in table.columns:
+            flags: list[str] = []
+            if col.is_primary_key:
+                flags.append("PK")
+            if col.is_foreign_key:
+                flags.append("FK")
+            if not col.nullable:
+                flags.append("NOT NULL")
+            flag_str = f" [{', '.join(flags)}]" if flags else ""
+            desc = f" - {col.description}" if col.description else ""
+            syn = f" (synonyms: {', '.join(col.synonyms)})" if col.synonyms else ""
+            samples = (
+                f" (samples: {', '.join(repr(s) for s in col.sample_values[:3])})"
+                if col.sample_values
+                else ""
+            )
+            lines.append(f"  - {col.name}: {col.data_type}{flag_str}{desc}{syn}{samples}")
 
     related_fks = [
         fk

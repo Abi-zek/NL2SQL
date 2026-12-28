@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.semantic.controller;
 
+import com.nl2sql.metadata.config.ConnectionContextHolder;
 import com.nl2sql.metadata.semantic.model.ApprovalStatus;
 import com.nl2sql.metadata.semantic.model.SemanticApprovedJoin;
 import com.nl2sql.metadata.semantic.model.SemanticColumnMetadata;
@@ -95,6 +96,9 @@ public class SemanticController {
 
     @PostMapping("/search")
     public ResponseEntity<SemanticSearchResponse> search(@RequestBody SearchRequest req) {
+        if (req.connectionId() != null && !req.connectionId().isBlank()) {
+            ConnectionContextHolder.setConnectionId(req.connectionId());
+        }
         int limit = req.limit() != null && req.limit() > 0 ? req.limit() : 10;
         return ResponseEntity.ok(semanticService.hybridSearch(req.query(), limit));
     }
@@ -115,5 +119,5 @@ public class SemanticController {
     public record MetricRequest(String metricName, String description, String calculationFormula, String unit, List<String> synonyms, Long baseTableId, String owner, String changeNotes) {}
     public record JoinRequest(String joinName, Long sourceTableId, Long targetTableId, List<Long> sourceColumnIds, List<Long> targetColumnIds, String joinType, String businessPurpose, String owner, String changeNotes) {}
     public record ApprovalRequest(ApprovalStatus status, String changedBy, String changeNotes) {}
-    public record SearchRequest(String query, Integer limit) {}
+    public record SearchRequest(String query, Integer limit, String connectionId) {}
 }

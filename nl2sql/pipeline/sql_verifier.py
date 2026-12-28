@@ -298,6 +298,79 @@ class SQLGlotVerifier:
                         )
                     )
 
+        # 3c. Detect 1-to-many join fanout: SUM/AVG on a parent (FK target) table column
+        # when a child (FK source) table referencing it is joined in the same SELECT.
+        child_by_parent: dict[str, list[str]] = {}
+        for fk in catalog.foreign_keys:
+            child_q = f"{fk.from_schema}.{fk.from_table}".lower()
+            parent_q = f"{fk.to_schema}.{fk.to_table}".lower()
+            if child_q != parent_q:
+                child_by_parent.setdefault(parent_q, []).append(child_q)
+
+        if child_by_parent:
+            for select_node in tree.find_all(exp.Select):
+                local_aliases: dict[str, str] = {}
+                local_tables: set[str] = set()
+                from_clause = select_node.args.get("from_")
+                joins = select_node.args.get("joins") or []
+                for clause in [from_clause, *joins]:
+                    if clause is None or not hasattr(clause, "this"):
+                        continue
+                    target = clause.this
+                    if not isinstance(target, exp.Table) or not target.name:
+                        continue
+                    raw_schema = target.db
+                    bare_lower = target.name.lower()
+                    if not raw_schema and bare_lower in cte_names:
+                        continue
+                    candidate_key = f"{raw_schema.lower()}.{bare_lower}" if raw_schema else bare_lower
+                    matched = table_lookup.get(candidate_key)
+                    if matched is not None:
+                        qname = matched.qualified_name.lower()
+                        local_tables.add(qname)
+                        local_aliases[bare_lower] = qname
+                        if target.alias:
+                            local_aliases[target.alias.lower()] = qname
+
+                if len(local_tables) < 2:
+                    continue
+
+                # Check direct SUM/AVG expressions (ignore nested subqueries inside this SELECT)
+                for expr in select_node.expressions:
+                    for agg in expr.find_all(exp.Sum, exp.Avg):
+                        if agg.find_ancestor(exp.Select) is not select_node:
+                            continue
+                        for col in agg.find_all(exp.Column):
+                            if not col.table or not col.name:
+                                continue
+                            owner_q = local_aliases.get(col.table.lower())
+                            if not owner_q:
+                                continue
+                            joined_children = [
+                                ch for ch in child_by_parent.get(owner_q, []) if ch in local_tables
+                            ]
+                            if joined_children:
+                                agg_name = "SUM" if isinstance(agg, exp.Sum) else "AVG"
+                                issues.append(
+                                    ValidationIssue(
+                                        code="JOIN_FANOUT_RISK",
+                                        severity=ValidationSeverity.ERROR,
+                                        message=(
+                                            f"{agg_name}({col.table}.{col.name}) risks join fanout "
+                                            f"(row multiplication) because parent table '{owner_q}' is "
+                                            f"joined with child table(s) ({', '.join(joined_children)}) "
+                                            f"in the same SELECT. Pre-aggregate '{owner_q}' and child "
+                                            f"metrics separately using CTEs before joining at the target grain."
+                                        ),
+                                        details={
+                                            "aggregation": agg_name,
+                                            "column": f"{owner_q}.{col.name.lower()}",
+                                            "parent_table": owner_q,
+                                            "child_tables": joined_children,
+                                        },
+                                    )
+                                )
+
         # 4. Verify parameter placeholders match declared SQLParameters cleanly
         sql_placeholders = {
             ph.name.lstrip(":$@")

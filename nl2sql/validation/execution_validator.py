@@ -179,6 +179,11 @@ class ExecutionPolicyValidator:
                 )
 
         # 4. RBAC authorization over connection, tables, and columns
+        # Ignore COUNT(*): it only counts rows and does not project restricted columns.
+        uses_wildcard = len(expressions) == 1 and any(
+            not isinstance(star.parent, exp.Count)
+            for star in expressions[0].find_all(exp.Star)
+        )
         if self._rbac is not None and user is not None:
             conn_decision = self._rbac.can_access_connection(user, catalog.connection_id)
             if not conn_decision.allowed:
@@ -190,7 +195,10 @@ class ExecutionPolicyValidator:
                     )
                 )
             obj_decision = self._rbac.check_sql_objects(
-                user, base.referenced_tables, base.referenced_columns
+                user,
+                base.referenced_tables,
+                base.referenced_columns,
+                uses_wildcard=uses_wildcard,
             )
             if not obj_decision.allowed:
                 issues.append(

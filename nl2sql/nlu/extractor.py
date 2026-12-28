@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from nl2sql.contracts.upstream import ExtractedEntity, IntentType
+
+if TYPE_CHECKING:
+    from nl2sql.contracts.upstream import MetadataCatalog
 
 _TOP_LIMIT_RE = re.compile(r"\b(?:top|first|limit|highest|lowest)\s+(\d+)\b", re.IGNORECASE)
 _TIME_RANGE_RE = re.compile(
@@ -33,6 +37,7 @@ _STOPWORDS = {
     "max", "min", "top", "bottom", "highest", "lowest", "group", "grouped", "per", "each",
     "order", "ordered", "sort", "sorted", "limit", "where", "having", "than", "between",
     "compare", "versus", "vs", "trend", "over", "time", "report", "display", "fetch", "number",
+    "select", "along", "their", "its", "whose", "including", "plus", "also", "as", "well",
 }
 
 _KNOWN_STATUS_VALUES = {
@@ -54,7 +59,7 @@ class NLUAnalysis(BaseModel):
 class NLUExtractor:
     """Deterministic intent classifier and entity extractor (model-agnostic baseline)."""
 
-    def extract(self, question: str) -> NLUAnalysis:
+    def extract(self, question: str, catalog: "MetadataCatalog | None" = None) -> NLUAnalysis:
         text = question.strip()
         lower = text.lower()
         entities: list[ExtractedEntity] = []
@@ -117,10 +122,19 @@ class NLUExtractor:
                 )
             )
 
-        # 5. Domain status/filter keywords (preserve case cue when present)
+        # 5. Domain status/filter keywords (baseline + catalog sample_values)
+        catalog_values: set[str] = set()
+        if catalog is not None:
+            for tbl in catalog.tables:
+                for col in tbl.columns:
+                    for sv in col.sample_values:
+                        s_low = str(sv).strip().lower()
+                        if 1 < len(s_low) <= 32:
+                            catalog_values.add(s_low)
+
         tokens = re.findall(r"[A-Za-z][A-Za-z0-9_]*", text)
         for tok in tokens:
-            if tok.lower() in _KNOWN_STATUS_VALUES:
+            if tok.lower() in _KNOWN_STATUS_VALUES or tok.lower() in catalog_values:
                 add_entity(
                     ExtractedEntity(
                         text=tok,
@@ -157,7 +171,7 @@ class NLUExtractor:
             return IntentType.AGGREGATION
         if any(p in lower for p in ("where", "greater than", "less than", "more than", "above", "below", "between", "only ")):
             return IntentType.FILTERING
-        if any(p in lower for p in ("show", "list", "get", "find", "display", "fetch", "give")):
+        if any(p in lower for p in ("show", "list", "get", "find", "display", "fetch", "give", "select ")):
             return IntentType.RETRIEVAL
         return IntentType.UNKNOWN
 

@@ -96,11 +96,20 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         url = f"{self._base_url}/chat/completions"
 
         start = time.perf_counter()
-        resp = self._client.post(url, json=payload, headers=headers)
-        if resp.status_code == 400 and "response_format" in payload:
-            # Some local llama.cpp/vLLM model templates reject response_format; retry cleanly without it.
-            payload.pop("response_format", None)
+        resp = None
+        for attempt in range(3):
             resp = self._client.post(url, json=payload, headers=headers)
+            if resp.status_code == 400 and "response_format" in payload:
+                # Some local llama.cpp/vLLM model templates reject response_format; retry cleanly without it.
+                payload.pop("response_format", None)
+                resp = self._client.post(url, json=payload, headers=headers)
+            if resp.status_code == 429 and attempt < 2:
+                retry_after = resp.headers.get("Retry-After")
+                delay = min(10.0, float(retry_after)) if retry_after and retry_after.replace(".", "", 1).isdigit() else (2.0 * (attempt + 1))
+                time.sleep(delay)
+                continue
+            break
+        assert resp is not None
         resp.raise_for_status()
         latency_ms = (time.perf_counter() - start) * 1000.0
 

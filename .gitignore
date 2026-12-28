@@ -23,6 +23,7 @@ htmlcov/
 
 # Local artifacts / model weights / caches
 .models/
+hf_cache/
 data/tables/*
 !data/tables/.gitkeep
 frontend/node_modules/
@@ -40,6 +41,13 @@ github_structure.txt
 *.safetensors
 .DS_Store
 Thumbs.db
+
+# Model files
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
 
 # Java / Maven
 target/

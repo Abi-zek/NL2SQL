@@ -123,28 +123,6 @@ def test_map_semantic_search_and_graph_join_paths() -> None:
     assert kg.metrics[0].name == "Total Account Balance"
     assert "Active Customer" in kg.glossary_terms
 
-    raw_paths = [
-        {
-            "hopCount": 1,
-            "tableIds": [1, 2],
-            "tableNames": ["accounts", "customers"],
-            "edges": [
-                {
-                    "relationshipType": "REFERENCES",
-                    "sourceTableName": "accounts",
-                    "targetTableName": "customers",
-                    "sourceColumnNames": ["customer_id"],
-                    "targetColumnNames": ["customer_id"],
-                }
-            ],
-        }
-    ]
-    join_paths = CatalogMapper.map_graph_join_paths(raw_paths)
-    assert len(join_paths) == 1
-    assert join_paths[0].from_table == "public.accounts"
-    assert join_paths[0].to_table == "public.customers"
-    assert join_paths[0].join_conditions == ["public.accounts.customer_id = public.customers.customer_id"]
-
 
 def test_metadata_service_client_uses_mock_transport() -> None:
     def handler(request: httpx.Request) -> httpx.Response:

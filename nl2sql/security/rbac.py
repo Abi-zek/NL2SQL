@@ -77,6 +77,8 @@ class RBACPolicyEngine:
         user: UserContext,
         referenced_tables: list[str],
         referenced_columns: list[str],
+        *,
+        uses_wildcard: bool = False,
     ) -> AccessDecision:
         """Check table and column references against union of user's role allowlists minus denylists."""
         policies = self._active_policies(user)
@@ -105,6 +107,14 @@ class RBACPolicyEngine:
             bare_col = c_low.split(".")[-1]
             if c_low in denied_cols or bare_col in denied_cols:
                 denied_found.append(col)
+
+        if uses_wildcard and denied_cols:
+            for tbl in referenced_tables:
+                t_low = tbl.lower()
+                bare_t = t_low.split(".")[-1]
+                for dc in denied_cols:
+                    if dc.startswith(f"{t_low}.") or dc.startswith(f"{bare_t}."):
+                        denied_found.append(dc)
 
         if denied_found:
             return AccessDecision(

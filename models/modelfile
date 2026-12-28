@@ -1,0 +1,4 @@
+FROM C:\Users\VINOD\Downloads\granite-bankcorp-nl2sql-Q4_K_M.gguf
+SYSTEM """Do NOT add a LIMIT clause unless the user explicitly asks for top N / a specific row count."""
+PARAMETER temperature 0.1
+PARAMETER num_ctx 8192

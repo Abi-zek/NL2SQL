@@ -239,82 +239,6 @@ class CatalogMapper:
         return candidates, KnowledgeGraphContext(metrics=metrics, glossary_terms=glossary)
 
     @staticmethod
-    def map_graph_join_paths(
-        raw_paths: list[dict[str, Any]],
-        table_schema_map: dict[str, str] | None = None,
-    ) -> list[JoinPath]:
-        """Map `/api/graph/join-path` or `/traverse` responses to deduplicated JoinPath records."""
-        schema_map = table_schema_map or {}
-        best_by_sig: dict[tuple[str, ...], tuple[int, JoinPath]] = {}
-
-        for path in raw_paths or []:
-            table_names = [str(t) for t in (path.get("tableNames") or [])]
-            edges = path.get("edges") or []
-            if len(table_names) < 2 or not edges:
-                continue
-
-            conditions: list[str] = []
-            canonical_pairs: list[str] = []
-            approved_score = 0
-            origins: list[str] = []
-            join_types: list[str] = []
-            join_names: list[str] = []
-            approval_statuses: list[str] = []
-
-            for idx, edge in enumerate(edges):
-                src_cols = [str(c) for c in (edge.get("sourceColumnNames") or [])]
-                tgt_cols = [str(c) for c in (edge.get("targetColumnNames") or [])]
-                if not src_cols or not tgt_cols:
-                    continue
-                src_tbl = str(edge.get("sourceTableName") or table_names[idx])
-                tgt_tbl = str(edge.get("targetTableName") or table_names[idx + 1])
-                src_q = f"{schema_map.get(src_tbl.lower(), 'public')}.{src_tbl}" if "." not in src_tbl else src_tbl
-                tgt_q = f"{schema_map.get(tgt_tbl.lower(), 'public')}.{tgt_tbl}" if "." not in tgt_tbl else tgt_tbl
-
-                rel_type = str(edge.get("relationshipType") or "")
-                origin = str(edge.get("origin") or ("APPROVED_JOIN" if rel_type == "APPROVED_JOIN" else "PHYSICAL_FK"))
-                if rel_type == "APPROVED_JOIN" or origin == "APPROVED_JOIN":
-                    approved_score += 1
-                    origin = "APPROVED_JOIN"
-                origins.append(origin)
-                join_types.append(str(edge.get("joinType") or "INNER"))
-                if edge.get("constraintOrJoinName"):
-                    join_names.append(str(edge["constraintOrJoinName"]))
-                if edge.get("approvalStatus"):
-                    approval_statuses.append(str(edge["approvalStatus"]))
-
-                for sc, tc in zip(src_cols, tgt_cols, strict=False):
-                    conditions.append(f"{src_q}.{sc} = {tgt_q}.{tc}")
-                    lhs = f"{src_q.lower()}.{sc.lower()}"
-                    rhs = f"{tgt_q.lower()}.{tc.lower()}"
-                    canonical_pairs.append(f"{lhs}={rhs}" if lhs <= rhs else f"{rhs}={lhs}")
-
-            if not conditions:
-                continue
-
-            from_t = table_names[0]
-            to_t = table_names[-1]
-            from_q = f"{schema_map.get(from_t.lower(), 'public')}.{from_t}" if "." not in from_t else from_t
-            to_q = f"{schema_map.get(to_t.lower(), 'public')}.{to_t}" if "." not in to_t else to_t
-            sig = tuple(sorted(canonical_pairs))
-
-            jp = JoinPath(
-                from_table=from_q,
-                to_table=to_q,
-                join_conditions=conditions,
-                verified_by_metadata=True,
-                origin="APPROVED_JOIN" if approved_score == len(edges) else (origins[0] if origins else "PHYSICAL_FK"),
-                join_type=join_types[0] if join_types else "INNER",
-                join_name=", ".join(dict.fromkeys(join_names)),
-                approval_status="APPROVED" if approved_score == len(edges) else (approval_statuses[0] if approval_statuses else ""),
-            )
-            existing = best_by_sig.get(sig)
-            if existing is None or approved_score > existing[0]:
-                best_by_sig[sig] = (approved_score, jp)
-
-        return [item[1] for item in best_by_sig.values()]
-
-    @staticmethod
     def build_table_id_map(catalog_tables: list[dict[str, Any]]) -> dict[str, int]:
         """Map both `schema.table` and bare `table` lowercase names to catalog table IDs."""
         mapping: dict[str, int] = {}
@@ -347,75 +271,64 @@ class MetadataServiceClient:
             trust_env=False,
         )
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, connection_id: str | None = None) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         if self._internal_token:
             headers["X-Internal-Service-Token"] = self._internal_token
+        if connection_id:
+            headers["X-Connection-Id"] = connection_id
         return headers
 
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
 
-    def test_connection(self) -> dict[str, Any]:
-        resp = self._client.post(f"{self._base_url}/api/metadata/test-connection", headers=self._headers())
+    def test_connection(self, *, connection_id: str | None = None) -> dict[str, Any]:
+        resp = self._client.post(
+            f"{self._base_url}/api/metadata/test-connection",
+            headers=self._headers(connection_id),
+        )
         resp.raise_for_status()
         return resp.json()
 
-    def get_latest_metadata(self) -> dict[str, Any]:
-        resp = self._client.get(f"{self._base_url}/api/metadata/latest", headers=self._headers())
+    def get_latest_metadata(self, *, connection_id: str | None = None) -> dict[str, Any]:
+        resp = self._client.get(
+            f"{self._base_url}/api/metadata/latest",
+            headers=self._headers(connection_id),
+        )
         resp.raise_for_status()
         return resp.json()
 
-    def get_catalog_tables(self, schema: str | None = None) -> list[dict[str, Any]]:
+    def get_catalog_tables(
+        self,
+        schema: str | None = None,
+        *,
+        connection_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         params = {"schema": schema} if schema else None
         resp = self._client.get(
             f"{self._base_url}/api/catalog/tables",
             params=params,
-            headers=self._headers(),
+            headers=self._headers(connection_id),
         )
         resp.raise_for_status()
         return resp.json()
 
-    def semantic_search(self, query: str, *, limit: int = 10) -> dict[str, Any]:
+    def semantic_search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        connection_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"query": query, "limit": limit}
+        if connection_id:
+            payload["connectionId"] = connection_id
         resp = self._client.post(
             f"{self._base_url}/api/semantic/search",
-            json={"query": query, "limit": limit},
-            headers=self._headers(),
+            json=payload,
+            headers=self._headers(connection_id),
         )
-        resp.raise_for_status()
-        return resp.json()
-
-    def get_graph_join_paths(self, table_ids: list[int], *, max_depth: int = 4) -> list[dict[str, Any]]:
-        resp = self._client.post(
-            f"{self._base_url}/api/graph/join-path",
-            json={"tableIds": table_ids, "maxDepth": max_depth},
-            headers=self._headers(),
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def get_graph_traverse(self, start_table_ids: list[int], *, max_depth: int = 2) -> list[dict[str, Any]]:
-        resp = self._client.post(
-            f"{self._base_url}/api/graph/traverse",
-            json={"startTableIds": start_table_ids, "maxDepth": max_depth},
-            headers=self._headers(),
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def sync_graph(self) -> dict[str, Any]:
-        resp = self._client.post(f"{self._base_url}/api/graph/sync", headers=self._headers())
-        resp.raise_for_status()
-        return resp.json()
-
-    def get_graph_status(self) -> dict[str, Any]:
-        resp = self._client.get(f"{self._base_url}/api/graph/status", headers=self._headers())
-        resp.raise_for_status()
-        return resp.json()
-
-    def list_graph_tables(self) -> list[dict[str, Any]]:
-        resp = self._client.get(f"{self._base_url}/api/graph/tables", headers=self._headers())
         resp.raise_for_status()
         return resp.json()
 
@@ -425,7 +338,7 @@ class MetadataServiceClient:
         connection_id: str,
         metadata_version: str | None = None,
     ) -> MetadataCatalog:
-        raw = self.get_latest_metadata()
+        raw = self.get_latest_metadata(connection_id=connection_id)
         version = metadata_version or str(raw.get("extractedAt") or "latest")
         return CatalogMapper.from_database_metadata(
             raw,
