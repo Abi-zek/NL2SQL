@@ -26,6 +26,35 @@ CREATE TABLE IF NOT EXISTS app_user_roles (
     PRIMARY KEY (user_id, role_name)
 );
 
+CREATE TABLE IF NOT EXISTS app_sessions (
+    session_id UUID PRIMARY KEY,
+    user_id VARCHAR(128) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_sessions_user_active
+    ON app_sessions (user_id, expires_at DESC)
+    WHERE revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS oidc_login_states (
+    state_hash CHAR(64) PRIMARY KEY,
+    nonce VARCHAR(255) NOT NULL,
+    code_verifier VARCHAR(255) NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS oidc_login_exchanges (
+    exchange_hash CHAR(64) PRIMARY KEY,
+    user_id VARCHAR(128) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+    session_id UUID NOT NULL REFERENCES app_sessions(session_id) ON DELETE CASCADE,
+    mfa_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS app_db_connections (
     connection_id VARCHAR(128) PRIMARY KEY,
     display_name VARCHAR(255) NOT NULL,
@@ -53,6 +82,53 @@ CREATE TABLE IF NOT EXISTS query_versions (
     explanation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS query_history (
+    history_id UUID PRIMARY KEY,
+    user_id VARCHAR(128) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+    session_id VARCHAR(255) NOT NULL,
+    connection_id VARCHAR(128) NOT NULL REFERENCES app_db_connections(connection_id),
+    metadata_version VARCHAR(128) NOT NULL DEFAULT '',
+    question TEXT NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    query_version_id UUID REFERENCES query_versions(query_version_id) ON DELETE SET NULL,
+    sql_text TEXT,
+    parameters_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    explanation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_query_history_user_created
+    ON query_history (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS saved_queries (
+    saved_query_id UUID PRIMARY KEY,
+    user_id VARCHAR(128) NOT NULL REFERENCES app_users(user_id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    deleted_at TIMESTAMPTZ
+);
+
+ALTER TABLE saved_queries DROP CONSTRAINT IF EXISTS saved_queries_user_id_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saved_queries_user_name_active
+    ON saved_queries (user_id, name)
+    WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS saved_query_versions (
+    saved_query_id UUID NOT NULL REFERENCES saved_queries(saved_query_id) ON DELETE CASCADE,
+    version_number INTEGER NOT NULL CHECK (version_number > 0),
+    query_version_id UUID NOT NULL REFERENCES query_versions(query_version_id) ON DELETE RESTRICT,
+    saved_by VARCHAR(128) NOT NULL REFERENCES app_users(user_id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (saved_query_id, version_number),
+    UNIQUE (saved_query_id, query_version_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_queries_user_updated
+    ON saved_queries (user_id, updated_at DESC)
+    WHERE deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS approvals (
     approval_id UUID PRIMARY KEY,

@@ -262,6 +262,13 @@ class ApprovalService:
         )
         return record, token
 
+    def get_query_version(self, query_version_id: str) -> QueryVersion | None:
+        """Return a persisted or in-memory query version for owner-scoped reuse."""
+        if self._store is not None:
+            return self._store.get_query_version(query_version_id)
+        with self._lock:
+            return self._versions.get(query_version_id)
+
     def reject_version(self, query_version_id: str, *, user: UserContext, reason: str = "") -> int:
         """Reject a query version after verifying owning user/session, invalidating active approvals."""
         qv = (

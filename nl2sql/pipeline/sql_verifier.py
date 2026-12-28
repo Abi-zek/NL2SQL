@@ -235,19 +235,102 @@ class SQLGlotVerifier:
             else:
                 if col_lower in select_aliases:
                     continue
-                if resolved_table_keys and col_lower not in union_columns:
+
+                select_node = col.find_ancestor(exp.Select)
+                if select_node is None:
+                    continue
+
+                local_tables: list[str] = []
+                has_opaque_source = False
+
+                from_clause = select_node.args.get("from_")
+                joins = select_node.args.get("joins") or []
+
+                for clause in [from_clause, *joins]:
+                    if clause is None or not hasattr(clause, "this"):
+                        continue
+
+                    target = clause.this
+
+                    if isinstance(target, exp.Subquery):
+                        has_opaque_source = True
+                        continue
+
+                    if not isinstance(target, exp.Table) or not target.name:
+                        continue
+
+                    bare_name = target.name.lower()
+                    raw_schema = target.db
+
+                    if not raw_schema and bare_name in cte_names:
+                        has_opaque_source = True
+                        continue
+
+                    candidate_key = (
+                        f"{raw_schema.lower()}.{bare_name}"
+                        if raw_schema else bare_name
+                    )
+                    matched = table_lookup.get(candidate_key)
+
+                    if matched is not None:
+                        key = matched.qualified_name.lower()
+                        if key not in local_tables:
+                            local_tables.append(key)
+
+                owners = [
+                    key for key in local_tables
+                    if col_lower in col_map.get(key, set())
+                ]
+
+                if len(owners) == 1 and not has_opaque_source:
+                    qualified_col = f"{owners[0]}.{col_lower}"
+                    if qualified_col not in referenced_columns:
+                        referenced_columns.append(qualified_col)
+
+                elif len(owners) > 1:
+                    # The existing ambiguity check below reports this condition.
+                    continue
+
+                elif has_opaque_source:
+                    if local_tables:
+                        issues.append(
+                            ValidationIssue(
+                                code="AMBIGUOUS_COLUMN",
+                                severity=ValidationSeverity.ERROR,
+                                message=(
+                                    f"Cannot safely resolve unqualified column '{col_name}' "
+                                    "because the SELECT mixes physical tables with CTE or "
+                                    "derived-table sources. Qualify the column."
+                                ),
+                            )
+                        )
+                    # A CTE/subquery-only scope is validated in its own SELECT.
+                    continue
+
+                elif local_tables:
                     issues.append(
                         ValidationIssue(
                             code="UNKNOWN_COLUMN",
                             severity=ValidationSeverity.ERROR,
                             message=(
-                                f"Unqualified column '{col_name}' does not exist on any referenced "
-                                f"table ({', '.join(referenced_tables)})."
+                                f"Unqualified column '{col_name}' does not exist on "
+                                f"the tables in its SELECT scope ({', '.join(local_tables)})."
                             ),
                         )
                     )
-                elif col_lower not in referenced_columns:
-                    referenced_columns.append(col_lower)
+
+                elif col_lower in union_columns:
+                    # Do not use another SELECT's tables to resolve this column.
+                    issues.append(
+                        ValidationIssue(
+                            code="UNKNOWN_COLUMN",
+                            severity=ValidationSeverity.ERROR,
+                            message=(
+                                f"Unqualified column '{col_name}' cannot be resolved "
+                                "against a physical table in its SELECT scope."
+                            ),
+                        )
+                    )
 
         # 3b. Detect ambiguous unqualified columns within any SELECT joining 2+ real tables
         for select_node in tree.find_all(exp.Select):

@@ -12,6 +12,7 @@ class RolePolicy(BaseModel):
     allowed_connections: set[str] = Field(default_factory=set)
     allowed_schemas: set[str] = Field(default_factory=set)
     allowed_tables: set[str] = Field(default_factory=set)
+    denied_schemas: set[str] = Field(default_factory=set)
     denied_tables: set[str] = Field(default_factory=set)
     denied_columns: set[str] = Field(default_factory=set)
     can_execute: bool = True
@@ -43,8 +44,15 @@ class RBACPolicyEngine:
             k.lower(): v for k, v in (policies or {}).items()
         }
 
+    def replace_policies_from(self, other: "RBACPolicyEngine") -> None:
+        """Replace policies in place while preserving this engine's identity."""
+        self._policies = dict(other._policies)
+
     def register_policy(self, policy: RolePolicy) -> None:
         self._policies[policy.role_name.lower()] = policy
+
+    def unregister_policy(self, role_name: str) -> None:
+        self._policies.pop(role_name.lower(), None)
 
     def _active_policies(self, user: UserContext) -> list[RolePolicy]:
         return [
@@ -88,14 +96,24 @@ class RBACPolicyEngine:
             return AccessDecision(allowed=False, reason="User roles do not permit SQL execution.")
 
         allow_all_tables = any("*" in p.allowed_tables for p in policies)
+        allow_all_schemas = any("*" in p.allowed_schemas for p in policies)
+        allowed_schemas = {s.lower() for p in policies for s in p.allowed_schemas if s != "*"}
         allowed_tables = {t.lower() for p in policies for t in p.allowed_tables if t != "*"}
+        denied_schemas = {s.lower() for p in policies for s in p.denied_schemas}
         denied_tables = {t.lower() for p in policies for t in p.denied_tables}
         denied_cols = {c.lower() for p in policies for c in p.denied_columns}
 
         denied_found: list[str] = []
         for tbl in referenced_tables:
             t_low = tbl.lower()
-            bare = t_low.split(".")[-1]
+            parts = t_low.split(".")
+            schema = parts[-2] if len(parts) > 1 else ""
+            bare = parts[-1]
+            if schema and (schema in denied_schemas or (
+                not allow_all_schemas and allowed_schemas and schema not in allowed_schemas
+            )):
+                denied_found.append(tbl)
+                continue
             if t_low in denied_tables or bare in denied_tables:
                 denied_found.append(tbl)
                 continue
@@ -133,7 +151,10 @@ class RBACPolicyEngine:
             return catalog.model_copy(update={"tables": [], "foreign_keys": []})
 
         allow_all_tables = any("*" in p.allowed_tables for p in policies)
+        allow_all_schemas = any("*" in p.allowed_schemas for p in policies)
+        allowed_schemas = {s.lower() for p in policies for s in p.allowed_schemas if s != "*"}
         allowed_tables = {t.lower() for p in policies for t in p.allowed_tables if t != "*"}
+        denied_schemas = {s.lower() for p in policies for s in p.denied_schemas}
         denied_tables = {t.lower() for p in policies for t in p.denied_tables}
         denied_cols = {c.lower() for p in policies for c in p.denied_columns}
 
@@ -142,6 +163,11 @@ class RBACPolicyEngine:
         for tbl in catalog.tables:
             qname = tbl.qualified_name.lower()
             bare = tbl.table_name.lower()
+            schema = tbl.schema_name.lower()
+            if schema in denied_schemas:
+                continue
+            if not allow_all_schemas and allowed_schemas and schema not in allowed_schemas:
+                continue
             if qname in denied_tables or bare in denied_tables:
                 continue
             if not allow_all_tables and allowed_tables and (qname not in allowed_tables and bare not in allowed_tables):

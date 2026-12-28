@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
@@ -56,6 +57,12 @@ def _make_client() -> tuple[TestClient, list[str]]:
         schema_linker=HybridSchemaLinker(),
         catalog_provider=lambda cid: make_banking_catalog(),
         executor_fn=fake_executor,
+        development_users={
+            "alice": {"roles": ["analyst"], "mfa_verified": False},
+            "bob": {"roles": ["analyst"], "mfa_verified": False},
+            "admin_no_mfa": {"roles": ["admin"], "mfa_verified": False},
+            "admin_mfa": {"roles": ["admin"], "mfa_verified": True},
+        },
     )
     return TestClient(app), executed_sqls
 
@@ -79,6 +86,22 @@ def test_backend_end_to_end_submit_approve_execute_and_block_replay() -> None:
     assert sub_data["status"] == "sql_ready"
     qv_id = sub_data["query_version_id"]
     assert sub_data["sql_sha256"]
+    history = client.get("/api/v1/queries/history", headers=bearer)
+    assert history.status_code == 200
+    assert len(history.json()) == 1
+    assert history.json()[0]["query_version_id"] == qv_id
+
+    bob_token = client.post("/api/v1/auth/login", json={"user_id": "bob"}).json()["access_token"]
+    bob_history = client.get("/api/v1/queries/history", headers={"Authorization": f"Bearer {bob_token}"})
+    assert bob_history.status_code == 200
+    assert bob_history.json() == []
+    assert client.delete(
+        f"/api/v1/queries/history/{history.json()[0]['history_id']}",
+        headers={"Authorization": f"Bearer {bob_token}"},
+    ).status_code == 404
+    assert client.delete(
+        f"/api/v1/queries/history/{history.json()[0]['history_id']}", headers=bearer
+    ).status_code == 204
 
     # 3. Approve
     app_resp = client.post(f"/api/v1/queries/{qv_id}/approve", headers=bearer)
@@ -119,6 +142,122 @@ def test_backend_end_to_end_submit_approve_execute_and_block_replay() -> None:
     event_types = {e["event_type"] for e in audit_resp.json()}
     assert {"AUTH", "QUERY_SUBMIT", "VALIDATE", "PREVIEW", "APPROVE", "EXECUTE", "DENY"}.issubset(event_types)
 
+    client.post("/api/v1/auth/logout", headers=bearer)
+    new_login = client.post("/api/v1/auth/login", json={"user_id": "alice"})
+    new_bearer = {"Authorization": f"Bearer {new_login.json()['access_token']}"}
+    reused = client.post(
+        f"/api/v1/queries/{qv_id}/reuse",
+        json={"question": "Count Active accounts by account_type"},
+        headers=new_bearer,
+    )
+    assert reused.status_code == 200
+    assert reused.json()["query_version_id"] != qv_id
+    assert reused.json()["sql"] == sub_data["sql"]
+    assert client.post(
+        f"/api/v1/queries/{reused.json()['query_version_id']}/approve", headers=new_bearer
+    ).status_code == 200
+
+
+def test_login_uses_server_assigned_roles_and_logout_revokes_session() -> None:
+    client, _ = _make_client()
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"user_id": "alice", "roles": ["admin"], "mfa_verified": True},
+    )
+    assert login.status_code == 200
+    assert login.json()["roles"] == ["analyst"]
+    assert login.json()["expires_at"]
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+
+    logged_out = client.post("/api/v1/auth/logout", headers=headers)
+    assert logged_out.status_code == 200
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+
+
+def test_oidc_login_is_explicitly_unavailable_when_not_configured() -> None:
+    client, _ = _make_client()
+    response = client.get("/api/v1/auth/oidc/start")
+    assert response.status_code == 503
+
+
+def test_oidc_state_is_single_use_and_nonce_is_checked(monkeypatch) -> None:
+    import backend.main as backend_main
+
+    issuer = "https://identity.example"
+    discovery = {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/authorize",
+        "token_endpoint": f"{issuer}/token",
+        "jwks_uri": f"{issuer}/jwks",
+    }
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    monkeypatch.setattr(backend_main.httpx, "get", lambda *args, **kwargs: FakeResponse(discovery))
+    token_calls = []
+    monkeypatch.setattr(
+        backend_main.httpx,
+        "post",
+        lambda *args, **kwargs: (
+            token_calls.append(kwargs) or FakeResponse({"id_token": "signed-id-token"})
+        ),
+    )
+    monkeypatch.setattr(
+        backend_main.jwt,
+        "PyJWKClient",
+        lambda *args, **kwargs: SimpleNamespace(
+            get_signing_key_from_jwt=lambda _token: SimpleNamespace(key="test-key")
+        ),
+    )
+    monkeypatch.setattr(
+        backend_main.jwt,
+        "decode",
+        lambda *args, **kwargs: {"sub": "user-1", "nonce": "incorrect-nonce"},
+    )
+
+    app = create_app(
+        settings=NL2SQLSettings(
+            app_db_dsn="",
+            environment="development",
+            require_persistence=False,
+            oidc_issuer_url=issuer,
+            oidc_client_id="client-id",
+            oidc_client_secret="client-secret",
+        ),
+        development_users={"alice": {"roles": ["analyst"], "mfa_verified": False}},
+    )
+    client = TestClient(app)
+    start = client.get("/api/v1/auth/oidc/start")
+    assert start.status_code == 200
+    authorization_url = start.json()["authorization_url"]
+    from urllib.parse import parse_qs, urlparse
+
+    state = parse_qs(urlparse(authorization_url).query)["state"][0]
+    callback = client.get(
+        "/api/v1/auth/oidc/callback",
+        params={"code": "authorization-code", "state": state},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 401
+    assert len(token_calls) == 1
+
+    replay = client.get(
+        "/api/v1/auth/oidc/callback",
+        params={"code": "authorization-code", "state": state},
+        follow_redirects=False,
+    )
+    assert replay.status_code == 400
+    assert len(token_calls) == 1
+
 
 def test_backend_blocks_unauthenticated_and_pii_queries() -> None:
     # Unauthenticated submit rejected
@@ -154,6 +293,7 @@ def test_backend_blocks_unauthenticated_and_pii_queries() -> None:
         ),
         schema_linker=HybridSchemaLinker(),
         catalog_provider=lambda cid: make_banking_catalog(),
+        development_users={"alice": {"roles": ["analyst"], "mfa_verified": False}},
     )
     pii_client = TestClient(pii_app)
     token = pii_client.post("/api/v1/auth/login", json={"user_id": "alice", "roles": ["analyst"]}).json()["access_token"]
@@ -170,6 +310,19 @@ def test_backend_blocks_unauthenticated_and_pii_queries() -> None:
 def test_production_mode_refuses_silent_memory_fallback() -> None:
     with pytest.raises(RuntimeError, match="NL2SQL_APP_DB_DSN"):
         create_app(settings=NL2SQLSettings(require_persistence=True, app_db_dsn=""))
+
+
+def test_production_mode_requires_tls_oidc_configuration() -> None:
+    with pytest.raises(RuntimeError, match="complete OIDC"):
+        create_app(
+            settings=NL2SQLSettings(
+                environment="production",
+                app_db_dsn="postgresql://nl2sql_app:secret@localhost/nl2sql_app",
+                require_persistence=True,
+                jwt_secret="a-secure-jwt-signing-secret",
+                approval_signing_secret="a-secure-approval-secret",
+            )
+        )
 
 
 def test_user_isolation_and_rbac_catalog_filtering_and_system_schema_block() -> None:
@@ -240,6 +393,7 @@ def test_backend_logs_fail_on_java_403_and_does_not_restore_consumed_approval() 
         audit_logger=audit,
         catalog_provider=lambda cid: make_banking_catalog(),
         executor_fn=failing_java_exec,
+        development_users={"alice": {"roles": ["analyst"], "mfa_verified": False}},
     )
     c = TestClient(app)
     hdr = {"Authorization": f"Bearer {c.post('/api/v1/auth/login', json={'user_id': 'alice', 'roles': ['analyst']}).json()['access_token']}"}
@@ -274,3 +428,44 @@ def test_backend_logs_fail_on_java_403_and_does_not_restore_consumed_approval() 
         headers=hdr,
     )
     assert res2.status_code == 403
+
+
+def test_global_audit_access_requires_admin_and_mfa() -> None:
+    client, _ = _make_client()
+
+    alice = client.post("/api/v1/auth/login", json={"user_id": "alice"})
+    bob = client.post("/api/v1/auth/login", json={"user_id": "bob"})
+    admin_without_mfa = client.post(
+        "/api/v1/auth/login", json={"user_id": "admin_no_mfa"}
+    )
+    admin_with_mfa = client.post(
+        "/api/v1/auth/login", json={"user_id": "admin_mfa"}
+    )
+
+    assert all(
+        response.status_code == 200
+        for response in [alice, bob, admin_without_mfa, admin_with_mfa]
+    )
+
+    def headers(response):
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    # Analysts can access only their own audit events.
+    alice_audit = client.get(
+        "/api/v1/audit/events", headers=headers(alice)
+    )
+    assert alice_audit.status_code == 200
+    assert all(event["user_id"] == "alice" for event in alice_audit.json())
+
+    # Admin without MFA cannot access global audit events.
+    denied = client.get(
+        "/api/v1/audit/events", headers=headers(admin_without_mfa)
+    )
+    assert denied.status_code == 403
+
+    # Admin with MFA can access global audit events.
+    allowed = client.get(
+        "/api/v1/audit/events", headers=headers(admin_with_mfa)
+    )
+    assert allowed.status_code == 200
+    assert any(event["user_id"] == "bob" for event in allowed.json())
