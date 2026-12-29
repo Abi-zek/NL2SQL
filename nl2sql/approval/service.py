@@ -115,6 +115,7 @@ class VerifiedExecutionEnvelope(BaseModel):
     metadata_version: str
     max_rows: int
     token: str
+    execution_id: str | None = None
 
 
 class ApprovalService:
@@ -186,6 +187,12 @@ class ApprovalService:
             details={"sql_sha256": sql_hash, "dialect": dialect.value, "max_rows": max_rows},
         )
         return qv
+
+    def get_query_version(self, query_version_id: str) -> QueryVersion | None:
+        if self._store is not None:
+            return self._store.get_query_version(query_version_id)
+        with self._lock:
+            return self._versions.get(query_version_id)
 
     def approve(
         self,

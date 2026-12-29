@@ -1,5 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
+import AdminFeedbackPanel from "./components/AdminFeedbackPanel.jsx";
+import ChartPanel from "./components/ChartPanel.jsx";
+import { exportRowsToCsv, exportRowsToExcel } from "./utils/export.js";
 
 const SESSION_KEY = "nl2sql_auth_session";
 
@@ -24,6 +27,16 @@ export default function App() {
   const [queryResult, setQueryResult] = useState(null);
   const [approval, setApproval] = useState(null);
   const [execResult, setExecResult] = useState(null);
+  const [execStatus, setExecStatus] = useState(null);
+  const [resultView, setResultView] = useState("table");
+  const execAbortRef = useRef(null);
+  const execStartedAtRef = useRef(0);
+  const [activeTab, setActiveTab] = useState("workbench");
+  const [showFlagForm, setShowFlagForm] = useState(false);
+  const [flagCategory, setFlagCategory] = useState("WRONG_RESULTS");
+  const [flagComment, setFlagComment] = useState("");
+  const [flagExpected, setFlagExpected] = useState("");
+  const [flaggedRecord, setFlaggedRecord] = useState(null);
   const [auditEvents, setAuditEvents] = useState([]);
 
   const [busy, setBusy] = useState(false);
@@ -83,12 +96,55 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (execStatus?.status !== "RUNNING" || !execStatus.executionId || !auth?.access_token) {
+      return undefined;
+    }
+    const executionId = execStatus.executionId;
+    const timerId = setInterval(() => {
+      const elapsedMs = Math.max(0, Date.now() - execStartedAtRef.current);
+      setExecStatus((prev) =>
+        prev && prev.executionId === executionId && prev.status === "RUNNING"
+          ? { ...prev, elapsedMs }
+          : prev
+      );
+    }, 250);
+    const pollId = setInterval(async () => {
+      try {
+        const st = await api.getExecutionStatus(executionId, auth.access_token);
+        if (st?.status && st.status !== "RUNNING") {
+          setExecStatus((prev) =>
+            prev && prev.executionId === executionId
+              ? {
+                  ...prev,
+                  status: st.status,
+                  elapsedMs: st.elapsed_ms ?? prev.elapsedMs,
+                  message: st.error || prev.message,
+                }
+              : prev
+          );
+        }
+      } catch {
+        // Ignore transient 404 before server registers execution
+      }
+    }, 1000);
+    return () => {
+      clearInterval(timerId);
+      clearInterval(pollId);
+    };
+  }, [execStatus?.status, execStatus?.executionId, auth?.access_token]);
+
   function handleSignOut() {
+    if (execAbortRef.current) execAbortRef.current.abort();
     sessionStorage.removeItem(SESSION_KEY);
     setAuth(null);
+    setActiveTab("workbench");
     setQueryResult(null);
     setApproval(null);
     setExecResult(null);
+    setExecStatus(null);
+    setShowFlagForm(false);
+    setFlaggedRecord(null);
     setAuditEvents([]);
   }
 
@@ -110,6 +166,11 @@ export default function App() {
     setError("");
     setApproval(null);
     setExecResult(null);
+    setExecStatus(null);
+    setShowFlagForm(false);
+    setFlaggedRecord(null);
+    setFlagComment("");
+    setFlagExpected("");
     setBusy(true);
     try {
       const clarList = Object.entries(clarifications)
@@ -151,6 +212,7 @@ export default function App() {
       await api.rejectQuery(queryResult.query_version_id, auth.access_token);
       setApproval(null);
       setExecResult(null);
+      setExecStatus(null);
       setQueryResult(null);
       await refreshAudit(auth.access_token);
     } catch (err) {
@@ -168,6 +230,20 @@ export default function App() {
     const currentApproval = approval;
     // Clear single-use approval immediately so duplicate clicks cannot replay it
     setApproval(null);
+    const executionId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `exec-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+    const controller = new AbortController();
+    execAbortRef.current = controller;
+    execStartedAtRef.current = Date.now();
+    setExecResult(null);
+    setExecStatus({
+      executionId,
+      status: "RUNNING",
+      elapsedMs: 0,
+      message: "Executing approved read-only SQL...",
+    });
     try {
       const res = await api.executeQuery(
         queryResult.query_version_id,
@@ -176,18 +252,171 @@ export default function App() {
           token: currentApproval.token,
           connection_id: connectionId,
           metadata_version: queryResult.metadata_version || catalogInfo?.metadata_version || "latest",
+          execution_id: executionId,
+        },
+        auth.access_token,
+        { signal: controller.signal }
+      );
+      setExecResult(res);
+      setResultView("table");
+      setExecStatus({
+        executionId: res.execution_id || executionId,
+        status: "COMPLETED",
+        elapsedMs: res.execution_ms ?? Math.max(0, Date.now() - execStartedAtRef.current),
+        message: `Completed with ${res.row_count} row(s).`,
+      });
+      await refreshAudit(auth.access_token);
+    } catch (err) {
+      const elapsedMs = Math.max(0, Date.now() - execStartedAtRef.current);
+      if (err?.name === "AbortError" || err?.status === 409) {
+        setExecStatus({
+          executionId,
+          status: "CANCELLED",
+          elapsedMs,
+          message:
+            "Execution cancelled. The single-use approval was consumed — click Approve SQL for a fresh approval before re-running.",
+        });
+      } else {
+        setExecStatus({
+          executionId,
+          status: "FAILED",
+          elapsedMs,
+          message: err?.message || "Execution failed.",
+        });
+        handleError(err);
+      }
+      await refreshAudit(auth.access_token);
+    } finally {
+      execAbortRef.current = null;
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelExecution() {
+    const executionId = execStatus?.executionId;
+    if (!executionId || execStatus?.status !== "RUNNING") return;
+    setExecStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: "CANCELLED",
+            elapsedMs: Math.max(0, Date.now() - execStartedAtRef.current),
+            message:
+              "Execution cancelled. The single-use approval was consumed — click Approve SQL for a fresh approval before re-running.",
+          }
+        : prev
+    );
+    try {
+      await api.cancelExecution(executionId, auth.access_token);
+    } catch {
+      // Request may not have registered yet; abort still stops the client request
+    }
+    if (execAbortRef.current) {
+      execAbortRef.current.abort();
+      execAbortRef.current = null;
+    }
+    await refreshAudit(auth.access_token);
+  }
+
+  async function trackExportActivity(eventType, format, filename) {
+    if (!auth?.access_token || !execResult) return;
+    try {
+      await api.trackActivity(
+        {
+          event_type: eventType,
+          connection_id: connectionId,
+          query_version_id: execResult.query_version_id,
+          approval_id: execResult.approval_id,
+          execution_id: execResult.execution_id,
+          row_count: execResult.row_count,
+          format,
+          details: { filename, truncated: Boolean(execResult.truncated) },
         },
         auth.access_token
       );
-      setExecResult(res);
+      await refreshAudit(auth.access_token);
+    } catch (err) {
+      if (err?.status === 401) handleError(err);
+    }
+  }
+
+  function handleDownloadCsv() {
+    if (!execResult?.columns?.length) return;
+    const filename = exportRowsToCsv({
+      columns: execResult.columns,
+      rows: execResult.rows,
+      executionId: execResult.execution_id,
+    });
+    void trackExportActivity("EXPORT_CSV", "csv", filename);
+  }
+
+  function handleDownloadExcel() {
+    if (!execResult?.columns?.length) return;
+    const filename = exportRowsToExcel({
+      columns: execResult.columns,
+      rows: execResult.rows,
+      executionId: execResult.execution_id,
+    });
+    void trackExportActivity("EXPORT_EXCEL", "xlsx", filename);
+  }
+
+  const handleVisualize = useCallback(
+    async (chartConfig, pointCount) => {
+      if (!auth?.access_token || !execResult) return;
+      try {
+        await api.trackActivity(
+          {
+            event_type: "VISUALIZE",
+            connection_id: connectionId,
+            query_version_id: execResult.query_version_id,
+            approval_id: execResult.approval_id,
+            execution_id: execResult.execution_id,
+            row_count: execResult.row_count,
+            format: chartConfig.chartType,
+            details: {
+              x_axis: chartConfig.xAxis,
+              y_axis: chartConfig.yAxis,
+              aggregation: chartConfig.aggregation,
+              point_count: pointCount,
+            },
+          },
+          auth.access_token
+        );
+        await refreshAudit(auth.access_token);
+      } catch (err) {
+        if (err?.status === 401) handleError(err);
+      }
+    },
+    [auth, execResult, connectionId]
+  );
+
+  async function handleSubmitFlag(e) {
+    e.preventDefault();
+    if (!queryResult?.query_version_id) return;
+    setError("");
+    setBusy(true);
+    try {
+      const saved = await api.flagQuery(
+        queryResult.query_version_id,
+        {
+          category: flagCategory,
+          comment: flagComment.trim(),
+          expected_behavior: flagExpected.trim(),
+          question: question.trim(),
+        },
+        auth.access_token
+      );
+      setFlaggedRecord(saved);
+      setShowFlagForm(false);
       await refreshAudit(auth.access_token);
     } catch (err) {
       handleError(err);
-      await refreshAudit(auth.access_token);
     } finally {
       setBusy(false);
     }
   }
+
+  const isAdmin = Boolean(auth?.roles?.some((r) => String(r).toLowerCase() === "admin"));
 
   if (!auth) {
     return (
@@ -203,10 +432,24 @@ export default function App() {
             </div>
             <div style={{ marginBottom: 16 }}>
               <label>Role</label>
-              <select value={role} onChange={(e) => setRole(e.target.value)}>
+              <select
+                value={role}
+                onChange={(e) => {
+                  const nextRole = e.target.value;
+                  setRole(nextRole);
+                  if (nextRole === "admin" && userId.trim() === "analyst_1") {
+                    setUserId("admin_1");
+                  } else if (nextRole === "analyst" && userId.trim() === "admin_1") {
+                    setUserId("analyst_1");
+                  }
+                }}
+              >
                 <option value="analyst">analyst</option>
                 <option value="admin">admin</option>
               </select>
+              <div className="muted" style={{ marginTop: 4 }}>
+                When PostgreSQL RBAC is enabled, the effective role comes from the user&apos;s DB assignment (e.g., <code>admin_1</code> for <code>admin</code>).
+              </div>
             </div>
             <button className="btn" type="submit" disabled={busy} style={{ width: "100%" }}>
               {busy ? "Signing in..." : "Sign In"}
@@ -225,6 +468,24 @@ export default function App() {
           <span>Metadata-grounded · Independent Validation · Single-Use Approval · Read-Only Execution</span>
         </div>
         <div className="user-pill">
+          {isAdmin && (
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className={`btn ${activeTab === "workbench" ? "" : "btn-ghost"}`}
+                onClick={() => setActiveTab("workbench")}
+              >
+                Workbench
+              </button>
+              <button
+                type="button"
+                className={`btn ${activeTab === "admin_feedback" ? "" : "btn-ghost"}`}
+                onClick={() => setActiveTab("admin_feedback")}
+              >
+                Admin Feedback
+              </button>
+            </div>
+          )}
           <span>User: <strong>{auth.user_id}</strong> ({auth.roles.join(", ")})</span>
           <button className="btn btn-ghost" onClick={handleSignOut}>Sign Out</button>
         </div>
@@ -232,6 +493,13 @@ export default function App() {
 
       {error && <div className="banner-err">{error}</div>}
 
+      {isAdmin && activeTab === "admin_feedback" ? (
+        <AdminFeedbackPanel
+          token={auth.access_token}
+          onUnauthorized={handleError}
+          onAuditChanged={() => refreshAudit(auth.access_token)}
+        />
+      ) : (
       <div className="grid-2">
         <div className="card">
           <h2>Database & Schema</h2>
@@ -358,7 +626,7 @@ export default function App() {
               )}
 
               {queryResult.status === "sql_ready" && (
-                <div className="row" style={{ marginTop: 14 }}>
+                <div className="row" style={{ marginTop: 14, flexWrap: "wrap", gap: 8 }}>
                   <button className="btn btn-ok" onClick={handleApprove} disabled={busy || Boolean(approval)}>
                     {approval ? "Approved" : "Approve SQL"}
                   </button>
@@ -368,12 +636,128 @@ export default function App() {
                   <button className="btn" onClick={handleExecute} disabled={busy || !approval}>
                     Execute Approved SQL
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setShowFlagForm((prev) => !prev)}
+                    disabled={busy}
+                  >
+                    {flaggedRecord ? "Flag Again" : "Flag Incorrect SQL"}
+                  </button>
                   {approval && (
                     <span className="badge badge-ok">
                       Approval ID: {approval.approval_id.slice(0, 8)}… (expires {new Date(approval.expires_at).toLocaleTimeString()})
                     </span>
                   )}
+                  {flaggedRecord && (
+                    <span className="badge badge-warn">
+                      Flagged ({flaggedRecord.status}) · ID {flaggedRecord.feedback_id.slice(0, 8)}…
+                    </span>
+                  )}
                 </div>
+              )}
+
+              {queryResult.status === "sql_ready" && (() => {
+                const effectiveStatus = execStatus?.status || (approval ? "APPROVED" : "AWAITING_APPROVAL");
+                const isRunning = effectiveStatus === "RUNNING";
+                const badgeClass =
+                  effectiveStatus === "COMPLETED" || effectiveStatus === "APPROVED"
+                    ? "badge-ok"
+                    : effectiveStatus === "RUNNING" || effectiveStatus === "AWAITING_APPROVAL"
+                    ? "badge-warn"
+                    : "badge-err";
+                const statusMessage =
+                  execStatus?.message ||
+                  (approval
+                    ? "Ready to execute approved SQL."
+                    : "Approve SQL to enable execution.");
+                const elapsedLabel = execStatus
+                  ? execStatus.elapsedMs < 1000
+                    ? `${execStatus.elapsedMs} ms`
+                    : `${(execStatus.elapsedMs / 1000).toFixed(2)}s`
+                  : "0 ms";
+                return (
+                  <div
+                    className="row"
+                    style={{
+                      marginTop: 12,
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      border: "1px solid var(--border)",
+                      background: "var(--surface-alt)",
+                      justifyContent: "space-between",
+                      gap: 10,
+                    }}
+                  >
+                    <div className="row" style={{ gap: 8 }}>
+                      <span className={`badge ${badgeClass}`}>{effectiveStatus}</span>
+                      {execStatus?.executionId && (
+                        <span className="muted">
+                          ID: <code>{execStatus.executionId.slice(0, 8)}…</code> · {elapsedLabel}
+                        </span>
+                      )}
+                      <span className="muted">{statusMessage}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-err"
+                      onClick={handleCancelExecution}
+                      disabled={!isRunning}
+                    >
+                      Cancel Execution
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {queryResult.status === "sql_ready" && showFlagForm && (
+                <form
+                  onSubmit={handleSubmitFlag}
+                  style={{
+                    marginTop: 12,
+                    padding: 12,
+                    border: "1px solid rgba(148,163,184,0.3)",
+                    borderRadius: 8,
+                  }}
+                >
+                  <div style={{ marginBottom: 8 }}>
+                    <label>Issue Category</label>
+                    <select value={flagCategory} onChange={(e) => setFlagCategory(e.target.value)}>
+                      <option value="WRONG_RESULTS">Wrong Results</option>
+                      <option value="WRONG_FILTERS">Wrong Filters</option>
+                      <option value="WRONG_JOIN">Wrong Join</option>
+                      <option value="WRONG_AGGREGATION">Wrong Aggregation</option>
+                      <option value="SYNTAX_OR_EXECUTION_ERROR">Syntax / Execution Error</option>
+                      <option value="OTHER">Other</option>
+                    </select>
+                  </div>
+                  <div style={{ marginBottom: 8 }}>
+                    <label>What is wrong with the generated SQL?</label>
+                    <textarea
+                      value={flagComment}
+                      onChange={(e) => setFlagComment(e.target.value)}
+                      placeholder="Describe the issue..."
+                      rows={2}
+                      required
+                    />
+                  </div>
+                  <div style={{ marginBottom: 10 }}>
+                    <label>Expected Behavior (optional)</label>
+                    <input
+                      value={flagExpected}
+                      onChange={(e) => setFlagExpected(e.target.value)}
+                      placeholder="e.g., Should filter by status = 'Active' and group by branch"
+                    />
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button type="submit" className="btn btn-err" disabled={busy}>
+                      Submit Flag to Admin
+                    </button>
+                    <button type="button" className="btn btn-ghost" onClick={() => setShowFlagForm(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
           )}
@@ -382,30 +766,78 @@ export default function App() {
             <div className="card">
               <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
                 <h2 style={{ margin: 0 }}>Execution Results</h2>
-                <span className="badge badge-ok">
-                  {execResult.row_count} rows · {execResult.execution_ms} ms {execResult.truncated ? "(truncated)" : ""}
-                </span>
+                <div className="row">
+                  <span className="badge badge-ok">
+                    {execResult.row_count} rows · {execResult.execution_ms} ms {execResult.truncated ? "(truncated)" : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className={`btn ${resultView === "table" ? "" : "btn-ghost"}`}
+                    onClick={() => setResultView("table")}
+                  >
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${resultView === "chart" ? "" : "btn-ghost"}`}
+                    onClick={() => setResultView("chart")}
+                    disabled={!execResult.columns?.length || !execResult.rows?.length}
+                  >
+                    Chart
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={handleDownloadCsv}
+                    disabled={!execResult.columns?.length}
+                  >
+                    Download CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={handleDownloadExcel}
+                    disabled={!execResult.columns?.length}
+                  >
+                    Download Excel
+                  </button>
+                </div>
               </div>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      {execResult.columns.map((col) => <th key={col}>{col}</th>)}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {execResult.rows.map((row, rIdx) => (
-                      <tr key={rIdx}>
-                        {execResult.columns.map((col) => <td key={col}>{String(row[col] ?? "")}</td>)}
+              {execResult.truncated && (
+                <div className="badge badge-warn" style={{ marginBottom: 8 }}>
+                  Result set is truncated to {execResult.row_count} rows; downloads and charts reflect only the displayed rows.
+                </div>
+              )}
+              {resultView === "chart" ? (
+                <ChartPanel
+                  columns={execResult.columns}
+                  rows={execResult.rows}
+                  columnTypes={execResult.column_types || {}}
+                  onVisualize={handleVisualize}
+                />
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        {execResult.columns.map((col) => <th key={col}>{col}</th>)}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {execResult.rows.map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {execResult.columns.map((col) => <td key={col}>{String(row[col] ?? "")}</td>)}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
+      )}
 
       <div className="card">
         <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>

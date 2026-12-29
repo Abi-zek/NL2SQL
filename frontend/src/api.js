@@ -33,7 +33,35 @@ export const api = {
     request(`/api/v1/queries/${queryVersionId}/approve`, { method: "POST" }, token),
   rejectQuery: (queryVersionId, token) =>
     request(`/api/v1/queries/${queryVersionId}/reject`, { method: "POST" }, token),
-  executeQuery: (queryVersionId, payload, token) =>
-    request(`/api/v1/queries/${queryVersionId}/execute`, { method: "POST", body: JSON.stringify(payload) }, token),
-  listAuditEvents: (token) => request("/api/v1/audit/events", {}, token),
+  executeQuery: (queryVersionId, payload, token, options = {}) =>
+    request(
+      `/api/v1/queries/${queryVersionId}/execute`,
+      { method: "POST", body: JSON.stringify(payload), signal: options.signal },
+      token
+    ),
+  getExecutionStatus: (executionId, token) =>
+    request(`/api/v1/executions/${encodeURIComponent(executionId)}/status`, {}, token),
+  cancelExecution: (executionId, token) =>
+    request(`/api/v1/executions/${encodeURIComponent(executionId)}/cancel`, { method: "POST" }, token),
+  trackActivity: (payload, token) =>
+    request("/api/v1/activity/track", { method: "POST", body: JSON.stringify(payload) }, token),
+  flagQuery: (queryVersionId, payload, token) =>
+    request(`/api/v1/queries/${queryVersionId}/flag`, { method: "POST", body: JSON.stringify(payload) }, token),
+  listAdminFeedback: (token, statusFilter = "") =>
+    request(
+      statusFilter
+        ? `/api/v1/admin/feedback?status_filter=${encodeURIComponent(statusFilter)}`
+        : "/api/v1/admin/feedback",
+      {},
+      token
+    ),
+  getAdminFeedbackSummary: (token) => request("/api/v1/admin/feedback/summary", {}, token),
+  updateAdminFeedback: (feedbackId, payload, token) =>
+    request(`/api/v1/admin/feedback/${feedbackId}`, { method: "PATCH", body: JSON.stringify(payload) }, token),
+  listAuditEvents: (token, eventType = "") =>
+    request(
+      eventType ? `/api/v1/audit/events?event_type=${encodeURIComponent(eventType)}` : "/api/v1/audit/events",
+      {},
+      token
+    ),
 };
