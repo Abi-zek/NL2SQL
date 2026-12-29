@@ -81,6 +81,90 @@ def test_execution_validator_enforces_rbac_functions_complexity_and_limits() -> 
     assert any(i.code == "LIMIT_EXCEEDED" for i in lim.issues)
 
 
+
+def test_unqualified_pii_columns_are_denied_by_rbac() -> None:
+    catalog = make_banking_catalog()
+    validator = ExecutionPolicyValidator(rbac_engine=_build_rbac())
+    user = UserContext(user_id="u-pii", session_id="s-pii", roles=["analyst"])
+
+    cases = [
+        ("SELECT c.email FROM public.customers c LIMIT 10", "email"),
+        ("SELECT email FROM public.customers LIMIT 10", "email"),
+        ("SELECT c.phone FROM public.customers c LIMIT 10", "phone"),
+        ("SELECT phone FROM public.customers LIMIT 10", "phone"),
+    ]
+
+    for sql, column in cases:
+        result = validator.validate(sql, catalog, user=user)
+
+        assert result.is_allowed is False, sql
+        assert f"public.customers.{column}" in result.referenced_columns
+        assert any(
+            issue.code == "RBAC_OBJECT_DENIED"
+            for issue in result.issues
+        ), sql
+
+    safe = validator.validate(
+        "SELECT customer_id FROM public.customers LIMIT 10",
+        catalog,
+        user=user,
+    )
+    assert safe.is_allowed is True
+
+def test_validator_uses_refreshed_rbac_policies() -> None:
+    catalog = make_banking_catalog()
+    engine = _build_rbac()
+    validator = ExecutionPolicyValidator(rbac_engine=engine, max_rows=1000)
+    user = UserContext(user_id="u-refresh", session_id="s-refresh", roles=["analyst"])
+
+    sql = "SELECT a.account_id FROM public.accounts a LIMIT 10"
+    initial = validator.validate(sql, catalog, user=user)
+    assert initial.is_allowed is True
+
+    refreshed = RBACPolicyEngine()
+    refreshed.register_policy(
+        RolePolicy(
+            role_name="analyst",
+            allowed_connections={"conn-pg-banking"},
+            allowed_tables={"public.branches"},
+            can_execute=True,
+            max_rows=100,
+        )
+    )
+
+    engine.replace_policies_from(refreshed)
+
+    denied = validator.validate(sql, catalog, user=user)
+    assert denied.is_allowed is False
+    assert any(issue.code == "RBAC_OBJECT_DENIED" for issue in denied.issues)
+    assert validator._rbac is engine
+
+
+def test_rbac_enforces_allowed_and_denied_schemas_for_catalog_and_sql() -> None:
+    catalog = make_banking_catalog()
+    engine = RBACPolicyEngine(
+        {
+            "analyst": RolePolicy(
+                role_name="analyst",
+                allowed_connections={"*"},
+                allowed_schemas={"public", "reporting"},
+                denied_schemas={"restricted"},
+                allowed_tables={"*"},
+            )
+        }
+    )
+    user = UserContext(user_id="u-schema", session_id="s-schema", roles=["analyst"])
+
+    permitted = engine.check_sql_objects(user, ["public.accounts"], ["public.accounts.balance"])
+    denied = engine.check_sql_objects(user, ["restricted.payroll"], [])
+    assert permitted.allowed is True
+    assert denied.allowed is False
+    assert "restricted.payroll" in denied.denied_objects
+
+    filtered = engine.filter_catalog(user, catalog)
+    assert all(table.schema_name == "public" for table in filtered.tables)
+
+
 def test_approval_service_enforces_hash_binding_single_use_and_expiry() -> None:
     audit = AuditLogger()
     svc = ApprovalService(signing_secret="test-signing-secret-32-chars-min!!", ttl_seconds=120, audit_logger=audit)

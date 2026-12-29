@@ -132,6 +132,13 @@ class NL2SQLSettings(BaseSettings):
     llm_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
     llm_max_tokens: int = Field(default=1024, ge=64, le=16384)
     llm_timeout_seconds: float = Field(default=120.0, gt=0.0)
+    session_ttl_seconds: int = Field(default=14400, ge=300, le=86400)
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = "http://localhost:8000/api/v1/auth/oidc/callback"
+    oidc_frontend_url: str = "http://localhost:5173"
+    oidc_mfa_amr_values: set[str] = Field(default_factory=lambda: {"mfa", "otp", "hwk"})
 
     embedding_backend: EmbeddingBackend = EmbeddingBackend.LOCAL
     embedding_base_url: str = "http://localhost:8001/v1"
@@ -153,6 +160,7 @@ class NL2SQLSettings(BaseSettings):
 
     # Enterprise service integration & execution controls (env-only secrets)
     environment: str = "development"
+    dev_mfa_simulation_enabled: bool = False
     require_persistence: bool = False
     app_db_dsn: str = ""
     jwt_secret: str = ""

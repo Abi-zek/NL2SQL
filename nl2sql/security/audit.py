@@ -43,6 +43,8 @@ class AuditEventType(str, Enum):
     FEEDBACK_REVIEW = "FEEDBACK_REVIEW"
     DENY = "DENY"
     FAIL = "FAIL"
+    SAVED_QUERY = "SAVED_QUERY"
+    QUERY_HISTORY = "QUERY_HISTORY"
 
 
 class AuditEvent(BaseModel):
