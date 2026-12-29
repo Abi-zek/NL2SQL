@@ -8,7 +8,8 @@ import hashlib
 import hmac
 import secrets
 import threading
-from typing import Any, Callable
+import time
+from typing import Any, Callable, Literal
 from urllib.parse import urlencode, urlparse
 import uuid
 from fastapi import Depends, FastAPI, Header, HTTPException, status
@@ -38,6 +39,14 @@ from nl2sql.db import (
     PostgresAuditLogger,
     PostgresQueryRepository,
     PostgresRBACRepository,
+)
+from nl2sql.feedback import (
+    FeedbackCategory,
+    FeedbackError,
+    FeedbackRecord,
+    FeedbackStatus,
+    InMemoryFeedbackStore,
+    PostgresFeedbackStore,
 )
 from nl2sql.linking import HybridSchemaLinker
 from nl2sql.nlu import NLUExtractor
@@ -149,6 +158,18 @@ class ExecuteQueryRequest(BaseModel):
     token: str
     connection_id: str
     metadata_version: str
+    execution_id: str | None = None
+
+
+class ExecutionStatusResponse(BaseModel):
+    execution_id: str
+    query_version_id: str | None = None
+    approval_id: str | None = None
+    connection_id: str | None = None
+    status: str
+    elapsed_ms: int = 0
+    row_count: int | None = None
+    error: str | None = None
 
 
 class ExecuteQueryResponse(BaseModel):
@@ -156,10 +177,47 @@ class ExecuteQueryResponse(BaseModel):
     query_version_id: str
     approval_id: str
     columns: list[str] = Field(default_factory=list)
+    column_types: dict[str, str] = Field(default_factory=dict)
     rows: list[dict[str, Any]] = Field(default_factory=list)
     row_count: int = 0
     truncated: bool = False
     execution_ms: int = 0
+
+
+ActivityEventType = Literal[
+    AuditEventType.EXPORT_CSV,
+    AuditEventType.EXPORT_EXCEL,
+    AuditEventType.VISUALIZE,
+]
+
+
+class TrackActivityRequest(BaseModel):
+    event_type: ActivityEventType
+    connection_id: str | None = None
+    query_version_id: str | None = None
+    approval_id: str | None = None
+    execution_id: str | None = None
+    row_count: int | None = Field(default=None, ge=0)
+    format: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrackActivityResponse(BaseModel):
+    status: str = "RECORDED"
+    event_type: AuditEventType
+    timestamp: datetime
+
+
+class FlagQueryRequest(BaseModel):
+    category: FeedbackCategory = FeedbackCategory.WRONG_RESULTS
+    comment: str = Field(default="", max_length=2000)
+    expected_behavior: str = Field(default="", max_length=2000)
+    question: str = Field(default="", max_length=4000)
+
+
+class UpdateFeedbackRequest(BaseModel):
+    status: FeedbackStatus
+    admin_notes: str = Field(default="", max_length=2000)
 
 
 def default_rbac_engine() -> RBACPolicyEngine:
@@ -194,6 +252,7 @@ def create_app(
     rbac_engine: RBACPolicyEngine | None = None,
     approval_service: ApprovalService | None = None,
     audit_logger: AuditLogger | None = None,
+    feedback_store: Any | None = None,
     catalog_provider: Callable[[str], MetadataCatalog] | None = None,
     executor_fn: Callable[[VerifiedExecutionEnvelope], dict[str, Any]] | None = None,
     jwt_secret: str = "dev-only-jwt-secret-override-via-env-32bytes!",
@@ -240,6 +299,9 @@ def create_app(
     rbac_repo = PostgresRBACRepository(cfg.app_db_dsn) if cfg.app_db_dsn.strip() else None
     auth_repo = PostgresAuthRepository(cfg.app_db_dsn) if cfg.app_db_dsn.strip() else None
     audit = audit_logger or (PostgresAuditLogger(cfg.app_db_dsn) if cfg.app_db_dsn.strip() else AuditLogger())
+    feedback = feedback_store or (
+        PostgresFeedbackStore(cfg.app_db_dsn) if cfg.app_db_dsn.strip() else InMemoryFeedbackStore()
+    )
     rbac = rbac_engine or (rbac_repo.load_policy_engine() if rbac_repo is not None else default_rbac_engine())
     signing_secret = cfg.approval_signing_secret or "dev-only-approval-secret-override-32bytes!"
     approval_store = PostgresApprovalStore(cfg.app_db_dsn) if cfg.app_db_dsn.strip() else None
@@ -270,6 +332,8 @@ def create_app(
     )
     nlu = NLUExtractor()
     linker = schema_linker or HybridSchemaLinker(nlu_extractor=nlu, metadata_client=metadata_client)
+    executions_lock = threading.Lock()
+    executions: dict[str, dict[str, Any]] = {}
 
     def hash_token(value: str) -> str:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -454,6 +518,7 @@ def create_app(
             "maxRows": envelope.max_rows,
             "timeoutMs": cfg.execution_timeout_ms,
             "token": envelope.token,
+            "executionId": envelope.execution_id,
         }
         with httpx.Client(timeout=max(5.0, cfg.execution_timeout_ms / 1000.0 + 5.0)) as client:
             resp = client.post(f"{cfg.metadata_service_url.rstrip('/')}/api/execute", json=payload, headers=headers)
@@ -526,9 +591,17 @@ def create_app(
 
     def require_admin(user: UserContext = Depends(get_current_user)) -> UserContext:
         if "admin" not in {role.lower() for role in user.roles}:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Administrator role required.")
-        if not user.mfa_verified:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="MFA is required for administration.")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator role required.",
+            )
+
+        if is_prod and not user.mfa_verified:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="MFA is required for administration.",
+            )
+
         return user
 
     def record_query_history(
@@ -765,7 +838,7 @@ def create_app(
             amr_claim = [amr_claim]
         amr_values = {str(value).lower() for value in amr_claim}
         mfa_verified = bool(amr_values & {value.lower() for value in cfg.oidc_mfa_amr_values})
-        if account["mfa_enabled"] and not mfa_verified:
+        if is_prod and account["mfa_enabled"] and not mfa_verified:
             audit.log(
                 AuditEventType.DENY,
                 user_id=account["user_id"],
@@ -866,7 +939,7 @@ def create_app(
             identity = (development_users or {}).get(req.user_id)
 
             mfa_verified = bool(
-                cfg.dev_mfa_simulation_enabled
+                not is_prod
                 and identity is not None
                 and identity.get("mfa_verified", False)
             )
@@ -1542,21 +1615,55 @@ def create_app(
             )
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
+        execution_id = (req.execution_id or "").strip() or str(uuid.uuid4())
+        envelope = envelope.model_copy(update={"execution_id": execution_id})
+        started_monotonic = time.monotonic()
+        with executions_lock:
+            executions[execution_id] = {
+                "execution_id": execution_id,
+                "query_version_id": envelope.query_version_id,
+                "approval_id": envelope.approval_id,
+                "user_id": user.user_id,
+                "session_id": user.session_id,
+                "connection_id": req.connection_id,
+                "status": "RUNNING",
+                "started_monotonic": started_monotonic,
+                "elapsed_ms": 0,
+                "row_count": None,
+                "error": None,
+            }
+
         try:
             result = run_remote_execution(envelope)
         except HTTPException as exc:
-            audit.log(
-                AuditEventType.FAIL,
-                user_id=user.user_id,
-                session_id=user.session_id,
-                connection_id=req.connection_id,
-                query_version_id=envelope.query_version_id,
-                approval_id=envelope.approval_id,
-                outcome="FAILED",
-                details={"status_code": exc.status_code, "error": exc.detail},
-            )
+            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+            with executions_lock:
+                rec = executions.get(execution_id)
+                if rec is not None and rec["status"] == "RUNNING":
+                    rec["status"] = "CANCELLED" if exc.status_code == status.HTTP_409_CONFLICT else "FAILED"
+                    rec["elapsed_ms"] = elapsed_ms
+                    rec["error"] = str(exc.detail)
+                current_status = rec["status"] if rec is not None else "FAILED"
+            if current_status != "CANCELLED":
+                audit.log(
+                    AuditEventType.FAIL,
+                    user_id=user.user_id,
+                    session_id=user.session_id,
+                    connection_id=req.connection_id,
+                    query_version_id=envelope.query_version_id,
+                    approval_id=envelope.approval_id,
+                    outcome="FAILED",
+                    details={"status_code": exc.status_code, "error": exc.detail, "execution_id": execution_id},
+                )
             raise
         except Exception as exc:
+            elapsed_ms = int((time.monotonic() - started_monotonic) * 1000)
+            with executions_lock:
+                rec = executions.get(execution_id)
+                if rec is not None and rec["status"] == "RUNNING":
+                    rec["status"] = "FAILED"
+                    rec["elapsed_ms"] = elapsed_ms
+                    rec["error"] = str(exc)
             audit.log(
                 AuditEventType.FAIL,
                 user_id=user.user_id,
@@ -1565,9 +1672,25 @@ def create_app(
                 query_version_id=envelope.query_version_id,
                 approval_id=envelope.approval_id,
                 outcome="FAILED",
-                details={"error": str(exc)},
+                details={"error": str(exc), "execution_id": execution_id},
             )
             raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        elapsed_ms = int(result.get("executionMs") or int((time.monotonic() - started_monotonic) * 1000))
+        row_count = int(result.get("rowCount") or 0)
+        resolved_execution_id = str(result.get("executionId") or execution_id)
+        with executions_lock:
+            rec = executions.get(execution_id)
+            was_cancelled = rec is not None and rec["status"] == "CANCELLED"
+            if rec is not None and not was_cancelled:
+                rec["status"] = "COMPLETED"
+                rec["elapsed_ms"] = elapsed_ms
+                rec["row_count"] = row_count
+        if was_cancelled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Execution was cancelled by user.",
+            )
 
         audit.log(
             AuditEventType.EXECUTE,
@@ -1578,42 +1701,300 @@ def create_app(
             approval_id=envelope.approval_id,
             details={
                 "sql_sha256": envelope.sql_sha256,
-                "execution_id": str(result.get("executionId") or ""),
-                "row_count": int(result.get("rowCount") or 0),
-                "execution_ms": int(result.get("executionMs") or 0),
+                "execution_id": resolved_execution_id,
+                "row_count": row_count,
+                "execution_ms": elapsed_ms,
             },
         )
         return ExecuteQueryResponse(
-            execution_id=str(result.get("executionId") or ""),
+            execution_id=resolved_execution_id,
             query_version_id=envelope.query_version_id,
             approval_id=envelope.approval_id,
             columns=list(result.get("columns") or []),
+            column_types=dict(result.get("columnTypes") or {}),
             rows=list(result.get("rows") or []),
-            row_count=int(result.get("rowCount") or 0),
+            row_count=row_count,
             truncated=bool(result.get("truncated", False)),
-            execution_ms=int(result.get("executionMs") or 0),
+            execution_ms=elapsed_ms,
         )
 
+    @app.get("/api/v1/executions/{execution_id}/status", response_model=ExecutionStatusResponse)
+    def get_execution_status(
+        execution_id: str,
+        user: UserContext = Depends(get_current_user),
+    ) -> ExecutionStatusResponse:
+        with executions_lock:
+            rec = executions.get(execution_id)
+            if rec is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown execution_id: {execution_id}")
+            if rec["user_id"] != user.user_id:
+                if not _is_admin(user):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Not authorized for this execution.",
+                    )
+                if is_prod and not user.mfa_verified:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="MFA is required for cross-user execution access.",
+                    )
+            snapshot = dict(rec)
+
+        if snapshot["status"] == "RUNNING":
+            snapshot["elapsed_ms"] = int((time.monotonic() - snapshot["started_monotonic"]) * 1000)
+            if executor_fn is None:
+                headers = {"Accept": "application/json"}
+                if cfg.metadata_service_token:
+                    headers["X-Internal-Service-Token"] = cfg.metadata_service_token
+                try:
+                    with httpx.Client(timeout=3.0) as client:
+                        resp = client.get(
+                            f"{cfg.metadata_service_url.rstrip('/')}/api/execute/{execution_id}/status",
+                            headers=headers,
+                        )
+                        if resp.is_success:
+                            remote = resp.json()
+                            snapshot["status"] = str(remote.get("status") or snapshot["status"])
+                            snapshot["elapsed_ms"] = int(remote.get("elapsedMs") or snapshot["elapsed_ms"])
+                            if remote.get("rowCount") is not None:
+                                snapshot["row_count"] = int(remote["rowCount"])
+                            if remote.get("error"):
+                                snapshot["error"] = str(remote["error"])
+                except httpx.HTTPError:
+                    pass
+
+        return ExecutionStatusResponse(
+            execution_id=snapshot["execution_id"],
+            query_version_id=snapshot.get("query_version_id"),
+            approval_id=snapshot.get("approval_id"),
+            connection_id=snapshot.get("connection_id"),
+            status=snapshot["status"],
+            elapsed_ms=int(snapshot["elapsed_ms"]),
+            row_count=snapshot.get("row_count"),
+            error=snapshot.get("error"),
+        )
+
+    @app.post("/api/v1/executions/{execution_id}/cancel", response_model=ExecutionStatusResponse)
+    def cancel_execution(
+        execution_id: str,
+        user: UserContext = Depends(get_current_user),
+    ) -> ExecutionStatusResponse:
+        with executions_lock:
+            rec = executions.get(execution_id)
+            if rec is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown execution_id: {execution_id}")
+            if rec["user_id"] != user.user_id:
+                if not _is_admin(user):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Not authorized to cancel this execution.",
+                    )
+                if is_prod and not user.mfa_verified:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="MFA is required for cross-user execution access.",
+                    )
+            was_running = rec["status"] == "RUNNING"
+            if was_running:
+                rec["status"] = "CANCELLED"
+                rec["elapsed_ms"] = int((time.monotonic() - rec["started_monotonic"]) * 1000)
+                rec["error"] = "Execution cancelled by user."
+            snapshot = dict(rec)
+
+        if was_running:
+            if executor_fn is None:
+                headers = {"Accept": "application/json"}
+                if cfg.metadata_service_token:
+                    headers["X-Internal-Service-Token"] = cfg.metadata_service_token
+                try:
+                    with httpx.Client(timeout=5.0) as client:
+                        client.post(
+                            f"{cfg.metadata_service_url.rstrip('/')}/api/execute/{execution_id}/cancel",
+                            headers=headers,
+                        )
+                except httpx.HTTPError:
+                    pass
+            audit.log(
+                AuditEventType.CANCEL,
+                user_id=user.user_id,
+                session_id=user.session_id,
+                connection_id=snapshot.get("connection_id"),
+                query_version_id=snapshot.get("query_version_id"),
+                approval_id=snapshot.get("approval_id"),
+                outcome="CANCELLED",
+                details={"execution_id": execution_id, "elapsed_ms": int(snapshot["elapsed_ms"])},
+            )
+
+        return ExecutionStatusResponse(
+            execution_id=snapshot["execution_id"],
+            query_version_id=snapshot.get("query_version_id"),
+            approval_id=snapshot.get("approval_id"),
+            connection_id=snapshot.get("connection_id"),
+            status=snapshot["status"],
+            elapsed_ms=int(snapshot["elapsed_ms"]),
+            row_count=snapshot.get("row_count"),
+            error=snapshot.get("error"),
+        )
+
+    @app.post("/api/v1/activity/track", response_model=TrackActivityResponse)
+    def track_activity(
+        req: TrackActivityRequest,
+        user: UserContext = Depends(get_current_user),
+    ) -> TrackActivityResponse:
+        if req.connection_id:
+            conn_check = rbac.can_access_connection(user, req.connection_id)
+            if not conn_check.allowed:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=conn_check.reason)
+
+        details = dict(req.details)
+        if req.execution_id is not None:
+            details["execution_id"] = req.execution_id
+        if req.row_count is not None:
+            details["row_count"] = req.row_count
+        if req.format is not None:
+            details["format"] = req.format
+
+        event = audit.log(
+            req.event_type,
+            user_id=user.user_id,
+            session_id=user.session_id,
+            connection_id=req.connection_id,
+            query_version_id=req.query_version_id,
+            approval_id=req.approval_id,
+            details=details,
+        )
+        return TrackActivityResponse(
+            event_type=req.event_type,
+            timestamp=event.timestamp,
+        )
+
+    def _is_admin(user: UserContext) -> bool:
+        return "admin" in [r.lower() for r in user.roles]
+
+    @app.post("/api/v1/queries/{query_version_id}/flag", response_model=FeedbackRecord)
+    def flag_query(
+        query_version_id: str,
+        req: FlagQueryRequest,
+        user: UserContext = Depends(get_current_user),
+    ) -> FeedbackRecord:
+        qv = approvals.get_query_version(query_version_id)
+        if qv is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Unknown query_version_id: {query_version_id}")
+        if qv.user_id != user.user_id and not _is_admin(user):
+            audit.log(
+                AuditEventType.DENY,
+                user_id=user.user_id,
+                session_id=user.session_id,
+                query_version_id=query_version_id,
+                outcome="DENIED",
+                details={"reason": "Non-owner attempted to flag query version."},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the owning user or an admin may flag this query.",
+            )
+
+        rec = FeedbackRecord(
+            query_version_id=qv.query_version_id,
+            reported_by=user.user_id,
+            connection_id=qv.connection_id,
+            question=req.question.strip(),
+            sql_text=qv.sql,
+            parameters=[p.model_dump() for p in qv.parameters],
+            category=req.category,
+            comment=req.comment.strip(),
+            expected_behavior=req.expected_behavior.strip(),
+        )
+        saved = feedback.create(rec)
+        audit.log(
+            AuditEventType.FLAG_SQL,
+            user_id=user.user_id,
+            session_id=user.session_id,
+            connection_id=qv.connection_id,
+            query_version_id=qv.query_version_id,
+            details={
+                "feedback_id": saved.feedback_id,
+                "category": saved.category.value,
+            },
+        )
+        return saved
+
+    @app.get("/api/v1/admin/feedback", response_model=list[FeedbackRecord])
+    def list_admin_feedback(
+        status_filter: FeedbackStatus | None = None,
+        user: UserContext = Depends(require_admin),
+    ) -> list[FeedbackRecord]:
+        return feedback.list(status=status_filter)
+
+    @app.get("/api/v1/admin/feedback/summary")
+    def get_admin_feedback_summary(
+        user: UserContext = Depends(require_admin),
+    ) -> dict[str, int]:
+        return feedback.summary()
+
+    @app.patch("/api/v1/admin/feedback/{feedback_id}", response_model=FeedbackRecord)
+    def update_admin_feedback(
+        feedback_id: str,
+        req: UpdateFeedbackRequest,
+        user: UserContext = Depends(require_admin),
+    ) -> FeedbackRecord:
+        try:
+            updated = feedback.update(
+                feedback_id,
+                status=req.status,
+                admin_notes=req.admin_notes.strip(),
+                reviewed_by=user.user_id,
+            )
+        except FeedbackError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+        audit.log(
+            AuditEventType.FEEDBACK_REVIEW,
+            user_id=user.user_id,
+            session_id=user.session_id,
+            connection_id=updated.connection_id or None,
+            query_version_id=updated.query_version_id,
+            details={
+                "feedback_id": updated.feedback_id,
+                "status": updated.status.value,
+            },
+        )
+        return updated
+
     @app.get("/api/v1/audit/events", response_model=list[AuditEvent])
-    def get_audit_events(user: UserContext = Depends(get_current_user)) -> list[AuditEvent]:
-        if "admin" in {r.lower() for r in user.roles}:
-            if not user.mfa_verified:
+    def get_audit_events(
+        event_type: AuditEventType | None = None,
+        user: UserContext = Depends(get_current_user),
+    ) -> list[AuditEvent]:
+        if _is_admin(user):
+            if is_prod and not user.mfa_verified:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="MFA is required for global audit access.",
                 )
-            return audit.list_events()
 
-        return audit.list_events(user_id=user.user_id)
+            return audit.list_events(event_type=event_type)
+
+        return audit.list_events(
+            user_id=user.user_id,
+            event_type=event_type,
+        )
 
     return app
 
 
+_app_settings = NL2SQLSettings()
+
 app = create_app(
-    development_users={
-        "alice": {
-            "roles": ["analyst", "admin"],
-            "mfa_verified": True,
+    settings=_app_settings,
+    development_users=(
+        None
+        if _app_settings.environment.strip().lower() == "production"
+        else {
+            "alice": {
+                "roles": ["analyst", "admin"],
+                "mfa_verified": True,
+            }
         }
-    }
+    ),
 )

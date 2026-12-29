@@ -19,6 +19,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,11 +29,48 @@ import java.util.regex.Pattern;
 public class JdbcExecutionService {
 
     private static final Pattern NAMED_PARAM = Pattern.compile("(?<!:):([a-zA-Z_][a-zA-Z0-9_]*)");
+    private static final long RETENTION_MS = 10 * 60 * 1000L;
 
     private final JdbcConnectionManager connectionManager;
     private final ApprovalEnvelopeVerifier verifier;
     private final int defaultMaxRows;
     private final int defaultTimeoutMs;
+    private final ConcurrentHashMap<String, ActiveExecution> executions = new ConcurrentHashMap<>();
+
+    private static final class ActiveExecution {
+        final String executionId;
+        final String userId;
+        final String connectionId;
+        final long startedAtMs;
+        final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+        final AtomicReference<String> status = new AtomicReference<>("RUNNING");
+        final AtomicReference<PreparedStatement> statementRef = new AtomicReference<>();
+        volatile Long finishedAtMs;
+        volatile Integer rowCount;
+        volatile String error;
+
+        ActiveExecution(String executionId, String userId, String connectionId, long startedAtMs) {
+            this.executionId = executionId;
+            this.userId = userId;
+            this.connectionId = connectionId;
+            this.startedAtMs = startedAtMs;
+        }
+
+        ExecutionStatusResponse toResponse() {
+            long end = finishedAtMs != null ? finishedAtMs : System.currentTimeMillis();
+            return new ExecutionStatusResponse(
+                    executionId,
+                    status.get(),
+                    userId,
+                    connectionId,
+                    startedAtMs,
+                    finishedAtMs,
+                    Math.max(0L, end - startedAtMs),
+                    rowCount,
+                    error
+            );
+        }
+    }
 
     public JdbcExecutionService(
             JdbcConnectionManager connectionManager,
@@ -42,6 +82,39 @@ public class JdbcExecutionService {
         this.verifier = verifier;
         this.defaultMaxRows = defaultMaxRows;
         this.defaultTimeoutMs = defaultTimeoutMs;
+    }
+
+    private void cleanupOldExecutions(long nowMs) {
+        executions.entrySet().removeIf(entry -> {
+            Long finished = entry.getValue().finishedAtMs;
+            return finished != null && (nowMs - finished) > RETENTION_MS;
+        });
+    }
+
+    public ExecutionStatusResponse getStatus(String executionId) {
+        ActiveExecution active = executions.get(executionId);
+        return active == null ? null : active.toResponse();
+    }
+
+    public ExecutionStatusResponse cancelExecution(String executionId) {
+        ActiveExecution active = executions.get(executionId);
+        if (active == null) {
+            return null;
+        }
+        if ("RUNNING".equals(active.status.get())) {
+            active.cancelRequested.set(true);
+            active.status.set("CANCELLED");
+            active.error = "Execution cancelled by user.";
+            active.finishedAtMs = System.currentTimeMillis();
+            PreparedStatement stmt = active.statementRef.get();
+            if (stmt != null) {
+                try {
+                    stmt.cancel();
+                } catch (SQLException ignored) {
+                }
+            }
+        }
+        return active.toResponse();
     }
 
     public ExecutionResult executeApproved(ExecutionRequest request) throws SQLException {
@@ -65,7 +138,13 @@ public class JdbcExecutionService {
         String jdbcSql = rewriteNamedParameters(request.sql(), paramMap, orderedParams);
 
         long startNs = System.nanoTime();
-        String executionId = UUID.randomUUID().toString();
+        long nowMs = System.currentTimeMillis();
+        cleanupOldExecutions(nowMs);
+        String executionId = (request.executionId() != null && !request.executionId().isBlank())
+                ? request.executionId().trim()
+                : UUID.randomUUID().toString();
+        ActiveExecution active = new ActiveExecution(executionId, request.userId(), request.connectionId(), nowMs);
+        executions.put(executionId, active);
 
         try (Connection conn = connectionManager.getConnection()) {
             conn.setAutoCommit(false);
@@ -77,6 +156,10 @@ public class JdbcExecutionService {
             }
 
             try (PreparedStatement stmt = conn.prepareStatement(jdbcSql)) {
+                active.statementRef.set(stmt);
+                if (active.cancelRequested.get()) {
+                    throw new IllegalStateException("Execution cancelled by user.");
+                }
                 stmt.setFetchSize(200);
                 stmt.setMaxRows(maxRows + 1);
                 stmt.setQueryTimeout(Math.max(1, (timeoutMs + 999) / 1000));
@@ -89,13 +172,20 @@ public class JdbcExecutionService {
                     ResultSetMetaData meta = rs.getMetaData();
                     int colCount = meta.getColumnCount();
                     List<String> columns = new ArrayList<>(colCount);
+                    Map<String, String> columnTypes = new LinkedHashMap<>(colCount);
                     for (int c = 1; c <= colCount; c++) {
-                        columns.add(meta.getColumnLabel(c));
+                        String label = meta.getColumnLabel(c);
+                        columns.add(label);
+                        String typeName = meta.getColumnTypeName(c);
+                        columnTypes.put(label, typeName == null ? "" : typeName);
                     }
 
                     List<Map<String, Object>> rows = new ArrayList<>();
                     boolean truncated = false;
                     while (rs.next()) {
+                        if (active.cancelRequested.get()) {
+                            throw new IllegalStateException("Execution cancelled by user.");
+                        }
                         if (rows.size() >= maxRows) {
                             truncated = true;
                             break;
@@ -108,14 +198,44 @@ public class JdbcExecutionService {
                     }
 
                     long elapsedMs = (System.nanoTime() - startNs) / 1_000_000;
-                    return new ExecutionResult(executionId, columns, rows, rows.size(), truncated, elapsedMs);
+                    active.rowCount = rows.size();
+                    active.status.set("COMPLETED");
+                    active.finishedAtMs = System.currentTimeMillis();
+                    return new ExecutionResult(executionId, columns, rows, rows.size(), truncated, elapsedMs, columnTypes);
                 }
             } finally {
+                active.statementRef.set(null);
                 try {
                     conn.rollback();
                 } catch (SQLException ignored) {
                 }
             }
+        } catch (IllegalStateException ex) {
+            active.status.set("CANCELLED");
+            active.error = ex.getMessage();
+            active.finishedAtMs = System.currentTimeMillis();
+            throw ex;
+        } catch (SQLException ex) {
+            if (active.cancelRequested.get()) {
+                active.status.set("CANCELLED");
+                active.error = "Execution cancelled by user.";
+                active.finishedAtMs = System.currentTimeMillis();
+                throw new IllegalStateException("Execution cancelled by user.", ex);
+            }
+            String sqlState = ex.getSQLState() == null ? "" : ex.getSQLState();
+            if ("57014".equals(sqlState)) {
+                active.status.set("TIMED_OUT");
+            } else {
+                active.status.set("FAILED");
+            }
+            active.error = ex.getMessage();
+            active.finishedAtMs = System.currentTimeMillis();
+            throw ex;
+        } catch (RuntimeException ex) {
+            active.status.set(active.cancelRequested.get() ? "CANCELLED" : "FAILED");
+            active.error = ex.getMessage();
+            active.finishedAtMs = System.currentTimeMillis();
+            throw ex;
         }
     }
 

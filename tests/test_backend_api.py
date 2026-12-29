@@ -430,6 +430,236 @@ def test_backend_logs_fail_on_java_403_and_does_not_restore_consumed_approval() 
     assert res2.status_code == 403
 
 
+def test_activity_tracking_records_allowed_events_and_filters_audit() -> None:
+    client, _ = _make_client()
+
+    # Unauthenticated request rejected
+    unauth = client.post("/api/v1/activity/track", json={"event_type": "EXPORT_CSV"})
+    assert unauth.status_code == 401
+
+    login_resp = client.post("/api/v1/auth/login", json={"user_id": "alice", "roles": ["analyst"]})
+    assert login_resp.status_code == 200
+    bearer = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+
+    # Forged privileged audit event type rejected
+    forged = client.post("/api/v1/activity/track", json={"event_type": "APPROVE"}, headers=bearer)
+    assert forged.status_code == 422
+
+    # Valid export & visualization activity events recorded
+    for payload in (
+        {
+            "event_type": "EXPORT_CSV",
+            "connection_id": "conn-pg-banking",
+            "execution_id": "exec-1",
+            "row_count": 25,
+            "format": "csv",
+            "details": {"api_key": "should-be-redacted"},
+        },
+        {
+            "event_type": "EXPORT_EXCEL",
+            "connection_id": "conn-pg-banking",
+            "execution_id": "exec-1",
+            "row_count": 25,
+            "format": "xlsx",
+        },
+        {
+            "event_type": "VISUALIZE",
+            "connection_id": "conn-pg-banking",
+            "execution_id": "exec-1",
+            "row_count": 25,
+            "format": "bar",
+            "details": {"x_axis": "account_type", "y_axis": "cnt"},
+        },
+    ):
+        resp = client.post("/api/v1/activity/track", json=payload, headers=bearer)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["status"] == "RECORDED"
+        assert data["event_type"] == payload["event_type"]
+
+    # Filter audit events by event_type
+    csv_events = client.get("/api/v1/audit/events?event_type=EXPORT_CSV", headers=bearer)
+    assert csv_events.status_code == 200
+    items = csv_events.json()
+    assert len(items) == 1
+    assert items[0]["event_type"] == "EXPORT_CSV"
+    assert items[0]["details"]["execution_id"] == "exec-1"
+    assert items[0]["details"]["row_count"] == 25
+    assert items[0]["details"]["format"] == "csv"
+    assert items[0]["details"]["api_key"] == "***REDACTED***"
+
+
+def test_flag_incorrect_sql_and_admin_feedback_review_workflow() -> None:
+    client, _ = _make_client()
+    alice_tok = client.post("/api/v1/auth/login", json={"user_id": "alice", "roles": ["analyst"]}).json()["access_token"]
+    bob_tok = client.post("/api/v1/auth/login", json={"user_id": "bob", "roles": ["analyst"]}).json()["access_token"]
+    admin_login = client.post(
+        "/api/v1/auth/login",
+        json={"user_id": "admin_mfa"},
+    )
+    assert admin_login.status_code == 200
+    admin_tok = admin_login.json()["access_token"]
+    alice_h = {"Authorization": f"Bearer {alice_tok}"}
+    bob_h = {"Authorization": f"Bearer {bob_tok}"}
+    admin_h = {"Authorization": f"Bearer {admin_tok}"}
+
+    sub = client.post(
+        "/api/v1/queries/submit",
+        json={"question": "Count Active accounts", "connection_id": "conn-pg-banking", "skip_ambiguity_check": True},
+        headers=alice_h,
+    ).json()
+    qv_id = sub["query_version_id"]
+
+    # Non-owner analyst cannot flag Alice's query
+    assert (
+        client.post(
+            f"/api/v1/queries/{qv_id}/flag",
+            json={"category": "WRONG_FILTERS", "comment": "Not mine"},
+            headers=bob_h,
+        ).status_code
+        == 403
+    )
+
+    # Owner flags query
+    flag_resp = client.post(
+        f"/api/v1/queries/{qv_id}/flag",
+        json={
+            "category": "WRONG_FILTERS",
+            "comment": "Should exclude closed branches",
+            "expected_behavior": "Filter out closed branches",
+            "question": "Count Active accounts",
+        },
+        headers=alice_h,
+    )
+    assert flag_resp.status_code == 200
+    fb = flag_resp.json()
+    assert fb["status"] == "OPEN"
+    assert fb["reported_by"] == "alice"
+    assert fb["sql_text"]
+    fb_id = fb["feedback_id"]
+
+    # Analyst cannot access admin feedback dashboard APIs
+    assert client.get("/api/v1/admin/feedback", headers=alice_h).status_code == 403
+    assert client.get("/api/v1/admin/feedback/summary", headers=alice_h).status_code == 403
+    assert (
+        client.patch(
+            f"/api/v1/admin/feedback/{fb_id}",
+            json={"status": "RESOLVED", "admin_notes": "nope"},
+            headers=alice_h,
+        ).status_code
+        == 403
+    )
+
+    # Admin lists, checks summary, filters, and reviews feedback
+    listed = client.get("/api/v1/admin/feedback?status_filter=OPEN", headers=admin_h)
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+
+    summary = client.get("/api/v1/admin/feedback/summary", headers=admin_h).json()
+    assert summary["OPEN"] == 1
+    assert summary["TOTAL"] == 1
+
+    updated = client.patch(
+        f"/api/v1/admin/feedback/{fb_id}",
+        json={"status": "RESOLVED", "admin_notes": "Updated semantic definition for active accounts."},
+        headers=admin_h,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "RESOLVED"
+    assert updated.json()["reviewed_by"] == "admin_mfa"
+
+    audit_types = {e["event_type"] for e in client.get("/api/v1/audit/events", headers=admin_h).json()}
+    assert {"FLAG_SQL", "FEEDBACK_REVIEW"}.issubset(audit_types)
+
+
+def test_execution_status_and_cancellation() -> None:
+    import threading
+    from backend.main import create_app
+
+    started = threading.Event()
+    release = threading.Event()
+    llm_payload = json.dumps(
+        {
+            "sql": "SELECT a.account_type, COUNT(*) AS cnt FROM public.accounts a WHERE a.status = :status GROUP BY a.account_type LIMIT 20",
+            "parameters": [{"name": "status", "value": "Active", "data_type": "text"}],
+            "referenced_tables": ["public.accounts"],
+            "referenced_columns": ["public.accounts.account_type", "public.accounts.status"],
+            "explanation": {
+                "summary": "Count active accounts.",
+                "tables_used": ["public.accounts"],
+                "join_logic": [],
+                "filters_applied": ["a.status = :status"],
+                "assumptions": [],
+            },
+        }
+    )
+    embedder = HashEmbeddingProvider(dimensions=128)
+    retriever = SemanticContextRetriever(embedder, InMemoryVectorStore(dimensions=128), default_top_k=4)
+
+    def slow_executor(envelope):
+        started.set()
+        release.wait(timeout=5)
+        return {
+            "executionId": envelope.execution_id,
+            "columns": ["account_type", "cnt"],
+            "rows": [{"account_type": "Savings", "cnt": 1}],
+            "rowCount": 1,
+            "truncated": False,
+            "executionMs": 100,
+        }
+
+    app = create_app(
+        settings=NL2SQLSettings(app_db_dsn="", environment="development", require_persistence=False),
+        pipeline=NL2SQLPipeline(llm_provider=MockLLMProvider(responses=[llm_payload]), retriever=retriever),
+        schema_linker=HybridSchemaLinker(),
+        catalog_provider=lambda cid: make_banking_catalog(),
+        executor_fn=slow_executor,
+    )
+    client = TestClient(app)
+    alice_h = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'user_id': 'alice', 'roles': ['analyst']}).json()['access_token']}"}
+    bob_h = {"Authorization": f"Bearer {client.post('/api/v1/auth/login', json={'user_id': 'bob', 'roles': ['analyst']}).json()['access_token']}"}
+    qv_id = client.post("/api/v1/queries/submit", json={"question": "Count Active accounts", "connection_id": "conn-pg-banking", "skip_ambiguity_check": True}, headers=alice_h).json()["query_version_id"]
+    ap = client.post(f"/api/v1/queries/{qv_id}/approve", headers=alice_h).json()
+
+    exec_id = "exec-cancel-test-1"
+    exec_outcome: dict[str, int] = {}
+
+    def run_exec():
+        r = client.post(
+            f"/api/v1/queries/{qv_id}/execute",
+            json={
+                "approval_id": ap["approval_id"],
+                "token": ap["token"],
+                "connection_id": "conn-pg-banking",
+                "metadata_version": "banking-v1.0",
+                "execution_id": exec_id,
+            },
+            headers=alice_h,
+        )
+        exec_outcome["status"] = r.status_code
+
+    t = threading.Thread(target=run_exec)
+    t.start()
+    assert started.wait(timeout=3)
+
+    # Status visible to owner, forbidden to another analyst
+    assert client.get(f"/api/v1/executions/{exec_id}/status", headers=alice_h).json()["status"] == "RUNNING"
+    assert client.get(f"/api/v1/executions/{exec_id}/status", headers=bob_h).status_code == 403
+    assert client.post(f"/api/v1/executions/{exec_id}/cancel", headers=bob_h).status_code == 403
+
+    # Owner cancels execution
+    cancel_resp = client.post(f"/api/v1/executions/{exec_id}/cancel", headers=alice_h)
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["status"] == "CANCELLED"
+
+    release.set()
+    t.join(timeout=5)
+    assert exec_outcome["status"] == 409
+
+    audit_types = {e["event_type"] for e in client.get("/api/v1/audit/events", headers=alice_h).json()}
+    assert "CANCEL" in audit_types
+    assert "EXECUTE" not in audit_types
+
 def test_global_audit_access_requires_admin_and_mfa() -> None:
     client, _ = _make_client()
 

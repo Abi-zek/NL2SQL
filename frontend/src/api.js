@@ -38,13 +38,54 @@ export const api = {
     request(`/api/v1/queries/${queryVersionId}/approve`, { method: "POST" }, token),
   rejectQuery: (queryVersionId, token) =>
     request(`/api/v1/queries/${queryVersionId}/reject`, { method: "POST" }, token),
-  executeQuery: (queryVersionId, payload, token) =>
-    request(`/api/v1/queries/${queryVersionId}/execute`, { method: "POST", body: JSON.stringify(payload) }, token),
-  listAuditEvents: (token) => request("/api/v1/audit/events", {}, token),
-  listQueryHistory: (token) => request("/api/v1/queries/history", {}, token),
+
+  executeQuery: (queryVersionId, payload, token, options = {}) =>
+    request(
+      `/api/v1/queries/${encodeURIComponent(queryVersionId)}/execute`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal: options.signal,
+      },
+      token
+    ),
+  getExecutionStatus: (executionId, token) =>
+    request(`/api/v1/executions/${encodeURIComponent(executionId)}/status`, {}, token),
+  cancelExecution: (executionId, token) =>
+    request(`/api/v1/executions/${encodeURIComponent(executionId)}/cancel`, { method: "POST" }, token),
+  trackActivity: (payload, token) =>
+    request("/api/v1/activity/track", { method: "POST", body: JSON.stringify(payload) }, token),
+  flagQuery: (queryVersionId, payload, token) =>
+    request(`/api/v1/queries/${encodeURIComponent(queryVersionId)}/flag`, { method: "POST", body: JSON.stringify(payload) }, token),
+  listAdminFeedback: (token, statusFilter = "") =>
+    request(
+      statusFilter
+        ? `/api/v1/admin/feedback?status_filter=${encodeURIComponent(statusFilter)}`
+        : "/api/v1/admin/feedback",
+      {},
+      token
+    ),
+  getAdminFeedbackSummary: (token) =>
+    request("/api/v1/admin/feedback/summary", {}, token),
+  updateAdminFeedback: (feedbackId, payload, token) =>
+    request(`/api/v1/admin/feedback/${encodeURIComponent(feedbackId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }, token),
+  listAuditEvents: (token, eventType = "") =>
+    request(
+      eventType
+        ? `/api/v1/audit/events?event_type=${encodeURIComponent(eventType)}`
+        : "/api/v1/audit/events",
+      {},
+      token
+    ),
+  listQueryHistory: (token) =>
+    request("/api/v1/queries/history", {}, token),
   deleteQueryHistory: (id, token) =>
     request(`/api/v1/queries/history/${encodeURIComponent(id)}`, { method: "DELETE" }, token),
-  listSavedQueries: (token) => request("/api/v1/saved-queries", {}, token),
+  listSavedQueries: (token) =>
+    request("/api/v1/saved-queries", {}, token),
   createSavedQuery: (payload, token) =>
     request("/api/v1/saved-queries", { method: "POST", body: JSON.stringify(payload) }, token),
   renameSavedQuery: (id, name, token) =>
@@ -58,14 +99,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ query_version_id }),
     }, token),
-  listUsers: (token) => request("/api/v1/admin/users", {}, token),
+  listUsers: (token) =>
+    request("/api/v1/admin/users", {}, token),
   createUser: (payload, token) =>
     request("/api/v1/admin/users", { method: "POST", body: JSON.stringify(payload) }, token),
   updateUserRoles: (id, roles, token) =>
     request(`/api/v1/admin/users/${encodeURIComponent(id)}/roles`, { method: "PUT", body: JSON.stringify({ roles }) }, token),
   updateUserStatus: (id, is_active, token) =>
     request(`/api/v1/admin/users/${encodeURIComponent(id)}/status`, { method: "PUT", body: JSON.stringify({ is_active }) }, token),
-  listRoles: (token) => request("/api/v1/admin/roles", {}, token),
+  listRoles: (token) =>
+    request("/api/v1/admin/roles", {}, token),
   saveRole: (name, policy, token) =>
     request(`/api/v1/admin/roles/${encodeURIComponent(name)}`, {
       method: "PUT",
@@ -73,4 +116,5 @@ export const api = {
     }, token),
   deleteRole: (name, token) =>
     request(`/api/v1/admin/roles/${encodeURIComponent(name)}`, { method: "DELETE" }, token),
+
 };

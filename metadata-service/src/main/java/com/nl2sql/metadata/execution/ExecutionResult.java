@@ -9,6 +9,17 @@ public record ExecutionResult(
         List<Map<String, Object>> rows,
         int rowCount,
         boolean truncated,
-        long executionMs
+        long executionMs,
+        Map<String, String> columnTypes
 ) {
+    public ExecutionResult(
+            String executionId,
+            List<String> columns,
+            List<Map<String, Object>> rows,
+            int rowCount,
+            boolean truncated,
+            long executionMs
+    ) {
+        this(executionId, columns, rows, rowCount, truncated, executionMs, Map.of());
+    }
 }
