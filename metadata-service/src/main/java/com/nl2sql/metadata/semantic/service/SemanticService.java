@@ -11,6 +11,7 @@ import com.nl2sql.metadata.semantic.model.SemanticTableMetadata;
 import com.nl2sql.metadata.semantic.model.SemanticTerm;
 import com.nl2sql.metadata.semantic.model.SemanticVersionRecord;
 import com.nl2sql.metadata.semantic.persistence.SemanticRepository;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,18 +32,21 @@ public class SemanticService {
     private final SemanticRepository repository;
     private final EmbeddingClient embeddingClient;
     private final JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate catalogJdbcTemplate;
 
     public SemanticService(
             SemanticRepository repository,
             EmbeddingClient embeddingClient,
-            JdbcTemplate jdbcTemplate
+            @Qualifier("semanticJdbcTemplate") JdbcTemplate jdbcTemplate,
+            JdbcTemplate catalogJdbcTemplate
     ) {
         this.repository = repository;
         this.embeddingClient = embeddingClient;
         this.jdbcTemplate = jdbcTemplate;
+        this.catalogJdbcTemplate = catalogJdbcTemplate;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public SemanticTableMetadata saveTableMetadata(
             Long catalogTableId, String businessName, String businessDescription,
             String domain, List<String> synonyms, String owner, String changeNotes
@@ -64,7 +69,7 @@ public class SemanticService {
         return saved;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public SemanticColumnMetadata saveColumnMetadata(
             Long catalogColumnId, String businessName, String businessDescription,
             String semanticRole, List<String> synonyms, String owner, String changeNotes
@@ -88,7 +93,7 @@ public class SemanticService {
         return saved;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public SemanticTerm saveTerm(
             String termName, String definition, List<String> synonyms,
             Long catalogTableId, Long catalogColumnId, String owner, String changeNotes
@@ -111,7 +116,7 @@ public class SemanticService {
         return saved;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public SemanticMetric saveMetric(
             String metricName, String description, String calculationFormula, String unit,
             List<String> synonyms, Long baseTableId, String owner, String changeNotes
@@ -134,7 +139,7 @@ public class SemanticService {
         return saved;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public SemanticApprovedJoin saveApprovedJoin(
             String joinName, Long sourceTableId, Long targetTableId,
             List<Long> sourceColumnIds, List<Long> targetColumnIds,
@@ -159,7 +164,7 @@ public class SemanticService {
         return saved;
     }
 
-    @Transactional
+    @Transactional("semanticTransactionManager")
     public void updateApprovalStatus(
             SemanticEntityType entityType, Long entityId, ApprovalStatus newStatus,
             String changedBy, String changeNotes
@@ -172,6 +177,32 @@ public class SemanticService {
     }
 
     public SemanticSearchResponse hybridSearch(String query, int limit) {
+        Map<Long, CatalogTableMeta> tableMetaById = new HashMap<>();
+        catalogJdbcTemplate.query(
+                """
+                SELECT ct.id, cs.schema_name, ct.table_name
+                FROM catalog_tables ct
+                LEFT JOIN catalog_schemas cs ON cs.id = ct.schema_id
+                """,
+                rs -> {
+                    tableMetaById.put(
+                            rs.getLong("id"),
+                            new CatalogTableMeta(rs.getString("schema_name"), rs.getString("table_name"))
+                    );
+                }
+        );
+
+        Map<Long, CatalogColumnMeta> columnMetaById = new HashMap<>();
+        catalogJdbcTemplate.query(
+                "SELECT id, table_id, column_name FROM catalog_columns",
+                rs -> {
+                    columnMetaById.put(
+                            rs.getLong("id"),
+                            new CatalogColumnMeta((Long) rs.getObject("table_id"), rs.getString("column_name"))
+                    );
+                }
+        );
+
         var queryEmbed = embeddingClient.embedQuery(query);
         String vecLiteral = repository.toVectorLiteral(queryEmbed.embedding());
 
@@ -194,35 +225,47 @@ public class SemanticService {
                     FROM semantic_approved_joins WHERE approval_status = 'APPROVED'
                 )
                 SELECT se.entity_type, se.entity_id, se.entity_version,
-                       se.catalog_table_id, cs.schema_name, ct.table_name,
-                       se.catalog_column_id, cc.column_name,
+                       se.catalog_table_id, se.catalog_column_id,
                        ae.title, ae.description,
                        (1 - (se.embedding <=> ?::vector)) AS similarity
                 FROM semantic_embeddings se
                 JOIN approved_entities ae ON ae.entity_type = se.entity_type AND ae.entity_id = se.entity_id
-                LEFT JOIN catalog_tables ct ON ct.id = se.catalog_table_id
-                LEFT JOIN catalog_schemas cs ON cs.id = ct.schema_id
-                LEFT JOIN catalog_columns cc ON cc.id = se.catalog_column_id
                 ORDER BY se.embedding <=> ?::vector
                 LIMIT ?
                 """,
-                (rs, rowNum) -> new RankedHit(
+                (rs, rowNum) -> enrichHit(
                         SemanticEntityType.valueOf(rs.getString("entity_type")),
                         rs.getLong("entity_id"),
                         rs.getInt("entity_version"),
                         (Long) rs.getObject("catalog_table_id"),
-                        rs.getString("schema_name"),
-                        rs.getString("table_name"),
                         (Long) rs.getObject("catalog_column_id"),
-                        rs.getString("column_name"),
                         rs.getString("title"),
                         rs.getString("description"),
-                        rs.getDouble("similarity")
+                        rs.getDouble("similarity"),
+                        tableMetaById,
+                        columnMetaById
                 ),
                 vecLiteral, vecLiteral, limit * 2
         );
 
-        String likePattern = "%" + query.trim() + "%";
+        String trimmedQuery = query.trim();
+        String likePattern = "%" + trimmedQuery + "%";
+        String lowerQuery = trimmedQuery.toLowerCase();
+        List<Long> matchingTableIds = new ArrayList<>();
+        for (var entry : tableMetaById.entrySet()) {
+            String tName = entry.getValue().tableName();
+            if (tName != null && tName.toLowerCase().contains(lowerQuery)) {
+                matchingTableIds.add(entry.getKey());
+            }
+        }
+        List<Long> matchingColumnIds = new ArrayList<>();
+        for (var entry : columnMetaById.entrySet()) {
+            String cName = entry.getValue().columnName();
+            if (cName != null && cName.toLowerCase().contains(lowerQuery)) {
+                matchingColumnIds.add(entry.getKey());
+            }
+        }
+
         List<RankedHit> lexicalHits = jdbcTemplate.query(
                 """
                 WITH approved_lexical AS (
@@ -230,8 +273,7 @@ public class SemanticService {
                            business_name AS title, business_description AS description, synonyms
                     FROM semantic_table_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
-                    SELECT 'COLUMN', id, version,
-                           (SELECT table_id FROM catalog_columns WHERE id = catalog_column_id),
+                    SELECT 'COLUMN', id, version, NULL::bigint AS catalog_table_id,
                            catalog_column_id, business_name, business_description, synonyms
                     FROM semantic_column_metadata WHERE approval_status = 'APPROVED'
                     UNION ALL
@@ -245,33 +287,31 @@ public class SemanticService {
                     FROM semantic_approved_joins WHERE approval_status = 'APPROVED'
                 )
                 SELECT al.entity_type, al.entity_id, al.version AS entity_version,
-                       al.catalog_table_id, cs.schema_name, ct.table_name,
-                       al.catalog_column_id, cc.column_name,
+                       al.catalog_table_id, al.catalog_column_id,
                        al.title, al.description,
                        CASE WHEN LOWER(al.title) = LOWER(?) THEN 1.0 ELSE 0.5 END AS lex_score
                 FROM approved_lexical al
-                LEFT JOIN catalog_tables ct ON ct.id = al.catalog_table_id
-                LEFT JOIN catalog_schemas cs ON cs.id = ct.schema_id
-                LEFT JOIN catalog_columns cc ON cc.id = al.catalog_column_id
                 WHERE al.title ILIKE ? OR al.description ILIKE ? OR array_to_string(al.synonyms, ' ') ILIKE ?
-                   OR ct.table_name ILIKE ? OR cc.column_name ILIKE ?
+                   OR al.catalog_table_id = ANY(?) OR al.catalog_column_id = ANY(?)
                 ORDER BY lex_score DESC, al.title
                 LIMIT ?
                 """,
-                (rs, rowNum) -> new RankedHit(
+                (rs, rowNum) -> enrichHit(
                         SemanticEntityType.valueOf(rs.getString("entity_type")),
                         rs.getLong("entity_id"),
                         rs.getInt("entity_version"),
                         (Long) rs.getObject("catalog_table_id"),
-                        rs.getString("schema_name"),
-                        rs.getString("table_name"),
                         (Long) rs.getObject("catalog_column_id"),
-                        rs.getString("column_name"),
                         rs.getString("title"),
                         rs.getString("description"),
-                        null
+                        null,
+                        tableMetaById,
+                        columnMetaById
                 ),
-                query.trim(), likePattern, likePattern, likePattern, likePattern, likePattern, limit * 2
+                trimmedQuery, likePattern, likePattern, likePattern,
+                matchingTableIds.toArray(new Long[0]),
+                matchingColumnIds.toArray(new Long[0]),
+                limit * 2
         );
 
         Map<String, CandidateAccumulator> merged = new LinkedHashMap<>();
@@ -309,6 +349,35 @@ public class SemanticService {
 
         return new SemanticSearchResponse(query, queryEmbed.modelName(), candidates.size(), candidates);
     }
+
+    private RankedHit enrichHit(
+            SemanticEntityType entityType, Long entityId, int entityVersion,
+            Long catalogTableId, Long catalogColumnId,
+            String title, String description, Double similarity,
+            Map<Long, CatalogTableMeta> tableMetaById,
+            Map<Long, CatalogColumnMeta> columnMetaById
+    ) {
+        CatalogColumnMeta colMeta = catalogColumnId != null ? columnMetaById.get(catalogColumnId) : null;
+        Long resolvedTableId = catalogTableId != null ? catalogTableId : (colMeta != null ? colMeta.tableId() : null);
+        CatalogTableMeta tableMeta = resolvedTableId != null ? tableMetaById.get(resolvedTableId) : null;
+        return new RankedHit(
+                entityType,
+                entityId,
+                entityVersion,
+                resolvedTableId,
+                tableMeta != null ? tableMeta.schemaName() : null,
+                tableMeta != null ? tableMeta.tableName() : null,
+                catalogColumnId,
+                colMeta != null ? colMeta.columnName() : null,
+                title,
+                description,
+                similarity
+        );
+    }
+
+    private record CatalogTableMeta(String schemaName, String tableName) {}
+
+    private record CatalogColumnMeta(Long tableId, String columnName) {}
 
     private record RankedHit(
             SemanticEntityType entityType, Long entityId, int entityVersion,

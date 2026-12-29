@@ -1,0 +1,1974 @@
+{
+  "version": "1.0",
+  "connection_id": "conn-bankcorp",
+  "owner": "auto-bootstrapper",
+  "approval_status": "APPROVED",
+  "tables": [
+    {
+      "schema_name": "public",
+      "table_name": "accounts",
+      "business_name": "Customer Accounts",
+      "business_description": "Table of customer bank accounts with balances and status.",
+      "domain": "banking",
+      "synonyms": [
+        "accounts",
+        "bank accounts",
+        "customer accounts",
+        "deposit accounts",
+        "savings accounts",
+        "checking accounts",
+        "current accounts",
+        "ledger accounts",
+        "banking accounts",
+        "account master",
+        "account records",
+        "held accounts"
+      ],
+      "columns": [
+        {
+          "column_name": "account_id",
+          "business_name": "Account ID",
+          "business_description": "Unique identifier for each account",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "account id",
+            "account number",
+            "account no",
+            "acct id",
+            "acct number",
+            "bank account number",
+            "account key"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "customer_id",
+          "business_name": "Customer ID",
+          "business_description": "Identifier linking account to a customer",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "customer id",
+            "customer number",
+            "account holder id",
+            "holder id",
+            "client id",
+            "owner id",
+            "depositor id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "branch_id",
+          "business_name": "Branch ID",
+          "business_description": "Identifier of the bank branch where the account is held",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "branch id",
+            "branch number",
+            "home branch id",
+            "domicile branch",
+            "branch code",
+            "servicing branch"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "account_type",
+          "business_name": "Account Type",
+          "business_description": "Category of the account",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "account type",
+            "type of account",
+            "account category",
+            "product type",
+            "deposit type",
+            "account plan",
+            "scheme type"
+          ],
+          "sample_values": [
+            "Fixed Deposit",
+            "Current",
+            "NRI",
+            "Savings",
+            "Salary"
+          ]
+        },
+        {
+          "column_name": "balance",
+          "business_name": "Balance",
+          "business_description": "Current monetary balance of the account",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "balance",
+            "account balance",
+            "current balance",
+            "available balance",
+            "closing balance",
+            "ledger balance",
+            "deposit balance",
+            "funds held",
+            "available funds"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "open_date",
+          "business_name": "Open Date",
+          "business_description": "Date when the account was opened",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "open date",
+            "opening date",
+            "account start date",
+            "account opening date",
+            "creation date",
+            "inception date",
+            "opened on"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "status",
+          "business_name": "Status",
+          "business_description": "Current operational status of the account",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "status",
+            "account status",
+            "account state",
+            "operational status",
+            "active status",
+            "dormancy status"
+          ],
+          "sample_values": [
+            "Active",
+            "Dormant",
+            "Closed"
+          ]
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "branches",
+      "business_name": "Branch Network",
+      "business_description": "Table of bank branch details.",
+      "domain": "banking",
+      "synonyms": [
+        "branches",
+        "bank branches",
+        "branch locations",
+        "bank office",
+        "bank offices",
+        "branch office",
+        "branch offices",
+        "service center",
+        "service centers",
+        "banking center",
+        "branch master",
+        "regional branches",
+        "outlets"
+      ],
+      "columns": [
+        {
+          "column_name": "branch_id",
+          "business_name": "Branch ID",
+          "business_description": "Unique identifier for a bank branch",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "branch id",
+            "branch number",
+            "branch identifier",
+            "branch code",
+            "office id",
+            "location id",
+            "branch key"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "branch_name",
+          "business_name": "Branch Name",
+          "business_description": "Official name of the bank branch",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "branch name",
+            "branch title",
+            "office name",
+            "branch location name",
+            "outlet name"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "city",
+          "business_name": "City",
+          "business_description": "City where the branch is located",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "city",
+            "branch city",
+            "branch town",
+            "branch location city",
+            "municipality"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "state",
+          "business_name": "State",
+          "business_description": "State where the branch is located",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "state",
+            "branch state",
+            "branch province",
+            "branch region",
+            "state code"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "opened_date",
+          "business_name": "Opened Date",
+          "business_description": "Date the branch was opened",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "opened date",
+            "opening date",
+            "opened on",
+            "establishment date",
+            "launch date",
+            "branch start date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "ifsc_code",
+          "business_name": "IFSC Code",
+          "business_description": "Indian Financial System Code for the branch",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "ifsc code",
+            "IFSC",
+            "branch IFSC",
+            "routing code",
+            "clearing code",
+            "bank routing number"
+          ],
+          "sample_values": []
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "card_transactions",
+      "business_name": "Customer Accounts",
+      "business_description": "Table of individual card transaction records.",
+      "domain": "banking",
+      "synonyms": [
+        "card transactions",
+        "card transaction records",
+        "card transaction data",
+        "card swipes",
+        "card spend",
+        "card spending",
+        "card purchases",
+        "pos transactions",
+        "credit card transactions",
+        "debit card transactions",
+        "card charges",
+        "card activity",
+        "card payments"
+      ],
+      "columns": [
+        {
+          "column_name": "card_txn_id",
+          "business_name": "Transaction ID",
+          "business_description": "Unique identifier for each card transaction",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "card txn id",
+            "transaction id",
+            "txn id",
+            "swipe id",
+            "purchase id",
+            "card transaction number"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "card_id",
+          "business_name": "Card ID",
+          "business_description": "Identifier of the card used",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "card id",
+            "card number",
+            "payment card id",
+            "card used"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "txn_date",
+          "business_name": "Transaction Date",
+          "business_description": "Date of the transaction",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "txn date",
+            "date",
+            "transaction date",
+            "swipe date",
+            "purchase date",
+            "spend date",
+            "posting date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "merchant_category",
+          "business_name": "Merchant Category",
+          "business_description": "Category of the merchant where transaction occurred",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "merchant category",
+            "merchant type",
+            "mcc",
+            "spend category",
+            "merchant sector",
+            "vendor category"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "amount",
+          "business_name": "Transaction Amount",
+          "business_description": "Monetary value of the transaction",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "amount",
+            "transaction amount",
+            "spend amount",
+            "purchase amount",
+            "swipe amount",
+            "charge amount",
+            "txn value"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "is_fraud",
+          "business_name": "Fraud Flag",
+          "business_description": "Indicates whether transaction was flagged as fraudulent",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "is fraud",
+            "fraud flag",
+            "fraudulent",
+            "fraud indicator",
+            "suspicious transaction",
+            "flagged fraud",
+            "compromised"
+          ],
+          "sample_values": [
+            "false",
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "cards",
+      "business_name": "Cards",
+      "business_description": "Table containing customer card details and limits.",
+      "domain": "banking",
+      "synonyms": [
+        "cards",
+        "bank cards",
+        "credit cards",
+        "debit cards",
+        "payment cards",
+        "plastic cards",
+        "atm cards",
+        "issued cards",
+        "cardholder cards",
+        "credit and debit cards",
+        "card master",
+        "card portfolio"
+      ],
+      "columns": [
+        {
+          "column_name": "card_id",
+          "business_name": "Card ID",
+          "business_description": "Unique identifier for each card",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "card id",
+            "card number",
+            "card ID",
+            "card key",
+            "plastic id",
+            "debit card id",
+            "credit card id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "account_id",
+          "business_name": "Account ID",
+          "business_description": "Identifier linking card to a bank account",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "account id",
+            "account number",
+            "linked account",
+            "funding account",
+            "linked account id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "customer_id",
+          "business_name": "Customer ID",
+          "business_description": "Identifier linking card to a customer",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "customer id",
+            "customer number",
+            "cardholder id",
+            "holder id",
+            "owner id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "card_type",
+          "business_name": "Card Type",
+          "business_description": "Category of the card (e.g., Debit, Credit)",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "card type",
+            "type of card",
+            "card category",
+            "card tier",
+            "card variant",
+            "card network",
+            "card product"
+          ],
+          "sample_values": [
+            "Debit",
+            "Credit - Platinum",
+            "Credit - Classic",
+            "Credit - Gold"
+          ]
+        },
+        {
+          "column_name": "issue_date",
+          "business_name": "Issue Date",
+          "business_description": "Date the card was issued",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "issue date",
+            "date issued",
+            "card issue date",
+            "issued on",
+            "activation date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "expiry_date",
+          "business_name": "Expiry Date",
+          "business_description": "Date the card expires",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "expiry date",
+            "expiration date",
+            "valid thru",
+            "card expiry",
+            "expiration month"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "credit_limit",
+          "business_name": "Credit Limit",
+          "business_description": "Maximum credit available on the card",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "credit limit",
+            "limit",
+            "sanctioned limit",
+            "spending limit",
+            "card limit",
+            "max credit"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "status",
+          "business_name": "Status",
+          "business_description": "Current status of the card",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "status",
+            "card status",
+            "current status",
+            "card state",
+            "block status",
+            "active card status"
+          ],
+          "sample_values": [
+            "Active",
+            "Blocked",
+            "Expired"
+          ]
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "customers",
+      "business_name": "Customer Accounts",
+      "business_description": "Table of customer account details.",
+      "domain": "banking",
+      "synonyms": [
+        "customers",
+        "accounts",
+        "bank accounts",
+        "account holders",
+        "account holder",
+        "depositors",
+        "depositor",
+        "borrowers",
+        "borrower",
+        "clients",
+        "client",
+        "cardholders",
+        "cardholder",
+        "bank customers",
+        "banking customers",
+        "patrons",
+        "account owners",
+        "customer master",
+        "customer profiles"
+      ],
+      "columns": [
+        {
+          "column_name": "customer_id",
+          "business_name": "Customer ID",
+          "business_description": "Unique identifier for each customer.",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "customer id",
+            "customer identifier",
+            "customer ID",
+            "account holder id",
+            "client id",
+            "depositor id",
+            "borrower id",
+            "cif",
+            "cif id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "name",
+          "business_name": "Name",
+          "business_description": "Full name of the customer.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "name",
+            "full name",
+            "customer name",
+            "account holder name",
+            "name of account holders",
+            "name of account holder",
+            "holder name",
+            "depositor name",
+            "borrower name",
+            "client name",
+            "cardholder name",
+            "account owner name",
+            "customer full name"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "gender",
+          "business_name": "Gender",
+          "business_description": "Gender of the customer.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "gender",
+            "sex",
+            "customer gender",
+            "demographic gender"
+          ],
+          "sample_values": [
+            "Other",
+            "Male",
+            "Female"
+          ]
+        },
+        {
+          "column_name": "date_of_birth",
+          "business_name": "Date of Birth",
+          "business_description": "Customer's birth date.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "date of birth",
+            "DOB",
+            "birth date",
+            "customer dob",
+            "birthday"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "city",
+          "business_name": "City",
+          "business_description": "City where the customer resides.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "city",
+            "town",
+            "customer city",
+            "residence city",
+            "hometown"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "state",
+          "business_name": "State",
+          "business_description": "State or province of residence.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "state",
+            "province",
+            "customer state",
+            "residence state",
+            "home state"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "phone",
+          "business_name": "Phone",
+          "business_description": "Primary contact phone number.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "phone",
+            "phone number",
+            "contact number",
+            "mobile number",
+            "telephone",
+            "cell phone",
+            "contact phone"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "email",
+          "business_name": "Email",
+          "business_description": "Primary email address.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "email",
+            "email address",
+            "contact email",
+            "customer email",
+            "mail id",
+            "e-mail"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "occupation",
+          "business_name": "Occupation",
+          "business_description": "Customer's job or profession.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "occupation",
+            "job",
+            "profession",
+            "employment type",
+            "vocation",
+            "career",
+            "work profile"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "annual_income",
+          "business_name": "Annual Income",
+          "business_description": "Customer's yearly income.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "annual income",
+            "income",
+            "salary",
+            "yearly income",
+            "gross income",
+            "earnings",
+            "declared income"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "join_date",
+          "business_name": "Join Date",
+          "business_description": "Date the customer joined the bank.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "join date",
+            "membership date",
+            "registration date",
+            "onboarding date",
+            "relationship start date",
+            "customer since",
+            "signup date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "credit_score",
+          "business_name": "Credit Score",
+          "business_description": "Customer's credit rating.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "credit score",
+            "credit rating",
+            "cibil score",
+            "fico score",
+            "creditworthiness",
+            "bureau score"
+          ],
+          "sample_values": []
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "employees",
+      "business_name": "Employee Records",
+      "business_description": "Table containing employee details for banking operations.",
+      "domain": "banking",
+      "synonyms": [
+        "employees",
+        "staff",
+        "personnel",
+        "bank staff",
+        "staff members",
+        "bank employees",
+        "officers",
+        "tellers",
+        "managers",
+        "branch staff",
+        "workforce",
+        "employee directory"
+      ],
+      "columns": [
+        {
+          "column_name": "employee_id",
+          "business_name": "Employee ID",
+          "business_description": "Unique identifier for each employee.",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "employee id",
+            "employee ID",
+            "staff ID",
+            "emp id",
+            "officer id",
+            "personnel id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "name",
+          "business_name": "Employee Name",
+          "business_description": "Full name of the employee.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "name",
+            "employee name",
+            "full name",
+            "staff name",
+            "officer name",
+            "manager name",
+            "teller name"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "branch_id",
+          "business_name": "Branch ID",
+          "business_description": "Identifier of the branch where the employee works.",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "branch id",
+            "branch ID",
+            "branch number",
+            "assigned branch",
+            "work branch",
+            "office id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "role",
+          "business_name": "Job Role",
+          "business_description": "Position held by the employee within the bank.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "role",
+            "job role",
+            "position",
+            "designation",
+            "job title",
+            "staff role",
+            "function"
+          ],
+          "sample_values": [
+            "Customer Service",
+            "Teller",
+            "Relationship Manager",
+            "Branch Manager",
+            "Compliance Officer",
+            "Loan Officer"
+          ]
+        },
+        {
+          "column_name": "hire_date",
+          "business_name": "Hire Date",
+          "business_description": "Date the employee was hired.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "hire date",
+            "employment date",
+            "joining date",
+            "date of joining",
+            "doj",
+            "start date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "salary",
+          "business_name": "Salary",
+          "business_description": "Annual salary of the employee.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "salary",
+            "annual salary",
+            "pay",
+            "compensation",
+            "ctc",
+            "remuneration",
+            "annual pay"
+          ],
+          "sample_values": []
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "loan_payments",
+      "business_name": "Loan Payments",
+      "business_description": "Table of individual loan payment transactions",
+      "domain": "banking",
+      "synonyms": [
+        "loan payments",
+        "payment records",
+        "emis",
+        "emi payments",
+        "installments",
+        "loan installments",
+        "repayments",
+        "loan repayments",
+        "debt payments",
+        "emi records"
+      ],
+      "columns": [
+        {
+          "column_name": "payment_id",
+          "business_name": "Payment ID",
+          "business_description": "Unique identifier for each payment",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "payment id",
+            "payment identifier",
+            "repayment id",
+            "emi id",
+            "installment id",
+            "receipt id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "loan_id",
+          "business_name": "Loan ID",
+          "business_description": "Identifier of the loan associated with the payment",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "loan id",
+            "loan identifier",
+            "loan account id",
+            "facility id",
+            "borrowed loan id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "payment_date",
+          "business_name": "Payment Date",
+          "business_description": "Date the payment was made",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "payment date",
+            "date of payment",
+            "emi date",
+            "repayment date",
+            "installment date",
+            "paid on"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "amount_paid",
+          "business_name": "Amount Paid",
+          "business_description": "Total amount paid in the transaction",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "amount paid",
+            "payment amount",
+            "emi amount",
+            "installment amount",
+            "repayment amount",
+            "total paid"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "principal_component",
+          "business_name": "Principal Component",
+          "business_description": "Amount of payment applied to principal",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "principal component",
+            "principal paid",
+            "principal portion",
+            "principal repayment",
+            "capital paid"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "interest_component",
+          "business_name": "Interest Component",
+          "business_description": "Amount of payment applied to interest",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "interest component",
+            "interest paid",
+            "interest portion",
+            "interest repayment",
+            "finance charge"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "late_payment_flag",
+          "business_name": "Late Payment Flag",
+          "business_description": "Indicates if the payment was late",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "late payment flag",
+            "late payment",
+            "late flag",
+            "overdue flag",
+            "is late",
+            "delayed payment",
+            "delinquent payment"
+          ],
+          "sample_values": [
+            "false",
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "loans",
+      "business_name": "Loans",
+      "business_description": "Table containing detailed information about each loan issued by the bank.",
+      "domain": "banking",
+      "synonyms": [
+        "loans",
+        "loan records",
+        "loan data",
+        "credit facilities",
+        "advances",
+        "lending accounts",
+        "loan portfolio",
+        "mortgages",
+        "personal loans",
+        "borrowed funds",
+        "sanctioned loans",
+        "loan master",
+        "active loans"
+      ],
+      "columns": [
+        {
+          "column_name": "loan_id",
+          "business_name": "Loan ID",
+          "business_description": "Unique identifier for the loan record.",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "loan id",
+            "loan number",
+            "loan reference",
+            "loan account",
+            "facility id",
+            "credit id",
+            "loan key"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "customer_id",
+          "business_name": "Customer ID",
+          "business_description": "Identifier for the customer who holds the loan.",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "customer id",
+            "customer number",
+            "client ID",
+            "borrower id",
+            "applicant id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "branch_id",
+          "business_name": "Branch ID",
+          "business_description": "Identifier for the bank branch where the loan was issued.",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "branch id",
+            "branch number",
+            "branch ID",
+            "lending branch",
+            "originating branch",
+            "sanctioning branch"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "loan_type",
+          "business_name": "Loan Type",
+          "business_description": "Category of the loan.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "loan type",
+            "type of loan",
+            "loan category",
+            "credit product",
+            "lending product",
+            "facility type"
+          ],
+          "sample_values": [
+            "Home Loan",
+            "Gold Loan",
+            "Personal Loan",
+            "Education Loan",
+            "Auto Loan",
+            "Business Loan"
+          ]
+        },
+        {
+          "column_name": "loan_amount",
+          "business_name": "Loan Amount",
+          "business_description": "Principal amount of the loan.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "loan amount",
+            "principal amount",
+            "loan principal",
+            "sanctioned amount",
+            "disbursed amount",
+            "borrowed amount",
+            "loan size",
+            "principal"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "interest_rate",
+          "business_name": "Interest Rate",
+          "business_description": "Annual interest rate applied to the loan.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "interest rate",
+            "rate of interest",
+            "interest percentage",
+            "apr",
+            "roi",
+            "lending rate",
+            "borrowing rate"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "term_months",
+          "business_name": "Term (Months)",
+          "business_description": "Duration of the loan in months.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "term months",
+            "loan term",
+            "duration in months",
+            "tenure",
+            "loan tenure",
+            "repayment period",
+            "months"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "start_date",
+          "business_name": "Start Date",
+          "business_description": "Date when the loan was originated.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "start date",
+            "loan start date",
+            "origination date",
+            "disbursement date",
+            "sanction date",
+            "loan origination date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "status",
+          "business_name": "Status",
+          "business_description": "Current status of the loan.",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "status",
+            "loan status",
+            "current status",
+            "loan state",
+            "repayment status",
+            "npa status",
+            "default status"
+          ],
+          "sample_values": [
+            "Active",
+            "Written Off",
+            "Closed",
+            "Defaulted"
+          ]
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "support_tickets",
+      "business_name": "Customer Support Tickets",
+      "business_description": "Table of customer support tickets and their resolution details.",
+      "domain": "banking",
+      "synonyms": [
+        "support tickets",
+        "customer support tickets",
+        "ticketing system",
+        "customer complaints",
+        "complaints",
+        "grievances",
+        "service requests",
+        "helpdesk tickets",
+        "support cases",
+        "customer issues",
+        "ticket logs"
+      ],
+      "columns": [
+        {
+          "column_name": "ticket_id",
+          "business_name": "Ticket ID",
+          "business_description": "Unique identifier for each support ticket.",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "ticket id",
+            "ticket number",
+            "ticket ID",
+            "complaint id",
+            "case id",
+            "grievance id",
+            "sr number"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "customer_id",
+          "business_name": "Customer ID",
+          "business_description": "Identifier of the customer who opened the ticket.",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "customer id",
+            "customer number",
+            "customer ID",
+            "complainant id",
+            "requester id",
+            "client id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "issue_type",
+          "business_name": "Issue Type",
+          "business_description": "Category of the problem reported.",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "issue type",
+            "problem type",
+            "issue category",
+            "complaint category",
+            "grievance type",
+            "ticket category",
+            "reason"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "date_opened",
+          "business_name": "Date Opened",
+          "business_description": "Date when the ticket was created.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "date opened",
+            "opened date",
+            "date ticket opened",
+            "reported date",
+            "created date",
+            "logged date",
+            "complaint date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "date_resolved",
+          "business_name": "Date Resolved",
+          "business_description": "Date when the ticket was closed.",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "date resolved",
+            "resolved date",
+            "date ticket resolved",
+            "closure date",
+            "closed date",
+            "resolution date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "status",
+          "business_name": "Status",
+          "business_description": "Current state of the ticket.",
+          "semantic_role": "FLAG",
+          "synonyms": [
+            "status",
+            "ticket status",
+            "current status",
+            "ticket state",
+            "resolution status",
+            "case status"
+          ],
+          "sample_values": [
+            "Open",
+            "Resolved",
+            "Escalated"
+          ]
+        },
+        {
+          "column_name": "satisfaction_score",
+          "business_name": "Satisfaction Score",
+          "business_description": "Customer rating of the support experience.",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "satisfaction score",
+            "customer satisfaction",
+            "satisfaction rating",
+            "csat",
+            "csat score",
+            "feedback score",
+            "nps rating"
+          ],
+          "sample_values": []
+        }
+      ]
+    },
+    {
+      "schema_name": "public",
+      "table_name": "transactions",
+      "business_name": "Customer Transactions",
+      "business_description": "Table of individual banking transactions.",
+      "domain": "banking",
+      "synonyms": [
+        "transactions",
+        "bank transactions",
+        "transaction records",
+        "account activity",
+        "account transactions",
+        "ledger entries",
+        "banking activity",
+        "cash flows",
+        "deposits and withdrawals",
+        "fund transfers",
+        "txn records",
+        "statement entries"
+      ],
+      "columns": [
+        {
+          "column_name": "transaction_id",
+          "business_name": "Transaction ID",
+          "business_description": "Unique identifier for each transaction",
+          "semantic_role": "BUSINESS_KEY",
+          "synonyms": [
+            "transaction id",
+            "transaction number",
+            "txn id",
+            "txn number",
+            "reference number",
+            "utr",
+            "entry id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "account_id",
+          "business_name": "Account ID",
+          "business_description": "Identifier of the account involved in the transaction",
+          "semantic_role": "IDENTIFIER",
+          "synonyms": [
+            "account id",
+            "account number",
+            "source account",
+            "bank account id",
+            "acct id"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "txn_date",
+          "business_name": "Transaction Date",
+          "business_description": "Date and time when the transaction occurred",
+          "semantic_role": "DATE",
+          "synonyms": [
+            "txn date",
+            "date",
+            "transaction date",
+            "posting date",
+            "value date",
+            "transaction timestamp",
+            "activity date"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "txn_type",
+          "business_name": "Transaction Type",
+          "business_description": "Category of the transaction such as deposit or fee",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "txn type",
+            "type",
+            "transaction type",
+            "entry type",
+            "debit or credit",
+            "transaction category",
+            "movement type"
+          ],
+          "sample_values": [
+            "Deposit",
+            "Fee Debit",
+            "Interest Credit",
+            "Transfer In",
+            "Transfer Out",
+            "Withdrawal"
+          ]
+        },
+        {
+          "column_name": "amount",
+          "business_name": "Transaction Amount",
+          "business_description": "Monetary value of the transaction",
+          "semantic_role": "MEASURE",
+          "synonyms": [
+            "amount",
+            "transaction amount",
+            "txn amount",
+            "transfer amount",
+            "deposit amount",
+            "withdrawal amount",
+            "value"
+          ],
+          "sample_values": []
+        },
+        {
+          "column_name": "channel",
+          "business_name": "Channel",
+          "business_description": "Platform used for the transaction",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "channel",
+            "platform",
+            "payment mode",
+            "transaction mode",
+            "banking channel",
+            "medium"
+          ],
+          "sample_values": [
+            "ATM",
+            "Branch",
+            "Mobile App",
+            "Online Banking",
+            "POS",
+            "UPI"
+          ]
+        },
+        {
+          "column_name": "merchant_category",
+          "business_name": "Merchant Category",
+          "business_description": "Category of merchant for the transaction",
+          "semantic_role": "DIMENSION",
+          "synonyms": [
+            "merchant category",
+            "merchant type",
+            "mcc",
+            "payee category",
+            "spend category"
+          ],
+          "sample_values": []
+        }
+      ]
+    }
+  ],
+  "terms": [
+    {
+      "term_name": "Account Holder",
+      "definition": "A customer who owns or holds one or more bank accounts.",
+      "synonyms": [
+        "account holders",
+        "account owner",
+        "depositor",
+        "bank customer"
+      ],
+      "schema_name": "public",
+      "table_name": "customers",
+      "column_name": "name"
+    },
+    {
+      "term_name": "Dormant Account",
+      "definition": "An account with status Dormant due to prolonged inactivity.",
+      "synonyms": [
+        "inactive account",
+        "dormant accounts",
+        "stagnant account"
+      ],
+      "schema_name": "public",
+      "table_name": "accounts",
+      "column_name": "status"
+    },
+    {
+      "term_name": "Non-Performing Asset (NPA)",
+      "definition": "Loans that are in Defaulted or Written Off status.",
+      "synonyms": [
+        "npa",
+        "bad loans",
+        "defaulted loans",
+        "written off loans"
+      ],
+      "schema_name": "public",
+      "table_name": "loans",
+      "column_name": "status"
+    },
+    {
+      "term_name": "EMI",
+      "definition": "Equated Monthly Installment paid toward a loan.",
+      "synonyms": [
+        "emi",
+        "monthly installment",
+        "loan installment",
+        "repayment"
+      ],
+      "schema_name": "public",
+      "table_name": "loan_payments",
+      "column_name": "amount_paid"
+    },
+    {
+      "term_name": "Delinquent Payment",
+      "definition": "A loan payment flagged with late_payment_flag = true.",
+      "synonyms": [
+        "late payment",
+        "overdue emi",
+        "missed due date",
+        "delinquency"
+      ],
+      "schema_name": "public",
+      "table_name": "loan_payments",
+      "column_name": "late_payment_flag"
+    },
+    {
+      "term_name": "Fraudulent Spend",
+      "definition": "Card transactions flagged with is_fraud = true.",
+      "synonyms": [
+        "card fraud",
+        "unauthorized charge",
+        "flagged fraud",
+        "fraudulent transaction"
+      ],
+      "schema_name": "public",
+      "table_name": "card_transactions",
+      "column_name": "is_fraud"
+    },
+    {
+      "term_name": "CSAT",
+      "definition": "Customer satisfaction score recorded on resolved support tickets.",
+      "synonyms": [
+        "csat",
+        "customer satisfaction",
+        "support rating"
+      ],
+      "schema_name": "public",
+      "table_name": "support_tickets",
+      "column_name": "satisfaction_score"
+    },
+    {
+      "term_name": "Creditworthiness",
+      "definition": "Customer credit bureau rating stored in credit_score.",
+      "synonyms": [
+        "cibil",
+        "fico",
+        "credit rating",
+        "credit profile"
+      ],
+      "schema_name": "public",
+      "table_name": "customers",
+      "column_name": "credit_score"
+    }
+  ],
+  "metrics": [
+    {
+      "metric_name": "Total Balance",
+      "description": "Sum of all account balances",
+      "calculation_formula": "SUM(balance)",
+      "unit": "currency",
+      "synonyms": [
+        "total balance",
+        "sum of balances"
+      ],
+      "base_schema": "public",
+      "base_table": "accounts"
+    },
+    {
+      "metric_name": "Active Accounts Count",
+      "description": "Number of accounts currently active",
+      "calculation_formula": "COUNT(CASE WHEN status='Active' THEN 1 END)",
+      "unit": "count",
+      "synonyms": [
+        "active account count",
+        "number of active accounts"
+      ],
+      "base_schema": "public",
+      "base_table": "accounts"
+    },
+    {
+      "metric_name": "Total Branches",
+      "description": "Count of distinct branches",
+      "calculation_formula": "COUNT(DISTINCT branch_id)",
+      "unit": "count",
+      "synonyms": [
+        "branch count",
+        "number of branches"
+      ],
+      "base_schema": "public",
+      "base_table": "branches"
+    },
+    {
+      "metric_name": "Average Branch Age (years)",
+      "description": "Average age of branches in years",
+      "calculation_formula": "AVG(DATEDIFF(year, opened_date, CURRENT_DATE))",
+      "unit": "years",
+      "synonyms": [
+        "average branch age",
+        "branch age average"
+      ],
+      "base_schema": "public",
+      "base_table": "branches"
+    },
+    {
+      "metric_name": "Total Transaction Amount",
+      "description": "Sum of all transaction amounts",
+      "calculation_formula": "SUM(amount)",
+      "unit": "currency",
+      "synonyms": [
+        "total amount",
+        "total transaction amount"
+      ],
+      "base_schema": "public",
+      "base_table": "card_transactions"
+    },
+    {
+      "metric_name": "Fraudulent Transaction Count",
+      "description": "Number of transactions flagged as fraudulent",
+      "calculation_formula": "SUM(CASE WHEN is_fraud='true' THEN 1 ELSE 0 END)",
+      "unit": "count",
+      "synonyms": [
+        "fraudulent transaction count",
+        "fraud count"
+      ],
+      "base_schema": "public",
+      "base_table": "card_transactions"
+    },
+    {
+      "metric_name": "Total Credit Limit",
+      "description": "Sum of credit limits for all cards",
+      "calculation_formula": "SUM(credit_limit)",
+      "unit": "currency",
+      "synonyms": [
+        "total credit limit",
+        "sum of credit limits"
+      ],
+      "base_schema": "public",
+      "base_table": "cards"
+    },
+    {
+      "metric_name": "Active Card Count",
+      "description": "Number of cards currently active",
+      "calculation_formula": "COUNT(CASE WHEN status='Active' THEN 1 END)",
+      "unit": "count",
+      "synonyms": [
+        "active cards",
+        "number of active cards"
+      ],
+      "base_schema": "public",
+      "base_table": "cards"
+    },
+    {
+      "metric_name": "Total Annual Income",
+      "description": "Sum of all customers' annual income.",
+      "calculation_formula": "SUM(customers.annual_income)",
+      "unit": "currency",
+      "synonyms": [
+        "total income",
+        "income total"
+      ],
+      "base_schema": "public",
+      "base_table": "customers"
+    },
+    {
+      "metric_name": "Average Credit Score",
+      "description": "Average credit score of all customers.",
+      "calculation_formula": "AVG(customers.credit_score)",
+      "unit": "numeric",
+      "synonyms": [
+        "average credit score",
+        "avg credit score"
+      ],
+      "base_schema": "public",
+      "base_table": "customers"
+    },
+    {
+      "metric_name": "Total Salary",
+      "description": "Sum of all employee salaries.",
+      "calculation_formula": "SUM(public.employees.salary)",
+      "unit": "currency",
+      "synonyms": [
+        "total salary",
+        "salary total"
+      ],
+      "base_schema": "public",
+      "base_table": "employees"
+    },
+    {
+      "metric_name": "Average Salary",
+      "description": "Average salary of employees.",
+      "calculation_formula": "AVG(public.employees.salary)",
+      "unit": "currency",
+      "synonyms": [
+        "average salary",
+        "mean salary"
+      ],
+      "base_schema": "public",
+      "base_table": "employees"
+    },
+    {
+      "metric_name": "Total Amount Paid",
+      "description": "Sum of all payments made",
+      "calculation_formula": "SUM(amount_paid)",
+      "unit": "currency",
+      "synonyms": [
+        "total payments",
+        "amount paid total"
+      ],
+      "base_schema": "public",
+      "base_table": "loan_payments"
+    },
+    {
+      "metric_name": "Late Payment Count",
+      "description": "Number of payments made after the due date",
+      "calculation_formula": "SUM(CASE WHEN late_payment_flag='true' THEN 1 ELSE 0 END)",
+      "unit": "count",
+      "synonyms": [
+        "late payments",
+        "late payment count"
+      ],
+      "base_schema": "public",
+      "base_table": "loan_payments"
+    },
+    {
+      "metric_name": "Total Loan Amount",
+      "description": "Sum of all loan amounts.",
+      "calculation_formula": "SUM(loan_amount)",
+      "unit": "currency",
+      "synonyms": [
+        "total loans",
+        "total loan balance"
+      ],
+      "base_schema": "public",
+      "base_table": "loans"
+    },
+    {
+      "metric_name": "Average Interest Rate",
+      "description": "Average interest rate across all loans.",
+      "calculation_formula": "AVG(interest_rate)",
+      "unit": "percentage",
+      "synonyms": [
+        "avg interest rate",
+        "average rate"
+      ],
+      "base_schema": "public",
+      "base_table": "loans"
+    },
+    {
+      "metric_name": "Total Tickets",
+      "description": "Count of all support tickets.",
+      "calculation_formula": "COUNT(ticket_id)",
+      "unit": "count",
+      "synonyms": [
+        "ticket count",
+        "total tickets"
+      ],
+      "base_schema": "public",
+      "base_table": "support_tickets"
+    },
+    {
+      "metric_name": "Average Satisfaction Score",
+      "description": "Mean satisfaction rating across tickets.",
+      "calculation_formula": "AVG(satisfaction_score)",
+      "unit": "score",
+      "synonyms": [
+        "avg satisfaction",
+        "average satisfaction"
+      ],
+      "base_schema": "public",
+      "base_table": "support_tickets"
+    },
+    {
+      "metric_name": "Total Transaction Amount",
+      "description": "Sum of all transaction amounts",
+      "calculation_formula": "SUM(public.transactions.amount)",
+      "unit": "currency",
+      "synonyms": [
+        "total amount",
+        "sum of amounts"
+      ],
+      "base_schema": "public",
+      "base_table": "transactions"
+    },
+    {
+      "metric_name": "Average Transaction Amount",
+      "description": "Average monetary value per transaction",
+      "calculation_formula": "AVG(public.transactions.amount)",
+      "unit": "currency",
+      "synonyms": [
+        "average amount",
+        "mean transaction value"
+      ],
+      "base_schema": "public",
+      "base_table": "transactions"
+    }
+  ],
+  "approved_joins": [
+    {
+      "join_name": "accounts_to_customers",
+      "source_schema": "public",
+      "source_table": "accounts",
+      "source_columns": [
+        "customer_id"
+      ],
+      "target_schema": "public",
+      "target_table": "customers",
+      "target_columns": [
+        "customer_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link bank accounts to account holder details"
+    },
+    {
+      "join_name": "accounts_to_branches",
+      "source_schema": "public",
+      "source_table": "accounts",
+      "source_columns": [
+        "branch_id"
+      ],
+      "target_schema": "public",
+      "target_table": "branches",
+      "target_columns": [
+        "branch_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link bank accounts to servicing branch"
+    },
+    {
+      "join_name": "transactions_to_accounts",
+      "source_schema": "public",
+      "source_table": "transactions",
+      "source_columns": [
+        "account_id"
+      ],
+      "target_schema": "public",
+      "target_table": "accounts",
+      "target_columns": [
+        "account_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link account transactions to bank accounts"
+    },
+    {
+      "join_name": "cards_to_accounts",
+      "source_schema": "public",
+      "source_table": "cards",
+      "source_columns": [
+        "account_id"
+      ],
+      "target_schema": "public",
+      "target_table": "accounts",
+      "target_columns": [
+        "account_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link cards to funding bank account"
+    },
+    {
+      "join_name": "cards_to_customers",
+      "source_schema": "public",
+      "source_table": "cards",
+      "source_columns": [
+        "customer_id"
+      ],
+      "target_schema": "public",
+      "target_table": "customers",
+      "target_columns": [
+        "customer_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link cards to cardholder"
+    },
+    {
+      "join_name": "card_transactions_to_cards",
+      "source_schema": "public",
+      "source_table": "card_transactions",
+      "source_columns": [
+        "card_id"
+      ],
+      "target_schema": "public",
+      "target_table": "cards",
+      "target_columns": [
+        "card_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link card transactions to issued card"
+    },
+    {
+      "join_name": "loans_to_customers",
+      "source_schema": "public",
+      "source_table": "loans",
+      "source_columns": [
+        "customer_id"
+      ],
+      "target_schema": "public",
+      "target_table": "customers",
+      "target_columns": [
+        "customer_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link loans to borrower"
+    },
+    {
+      "join_name": "loans_to_branches",
+      "source_schema": "public",
+      "source_table": "loans",
+      "source_columns": [
+        "branch_id"
+      ],
+      "target_schema": "public",
+      "target_table": "branches",
+      "target_columns": [
+        "branch_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link loans to originating branch"
+    },
+    {
+      "join_name": "loan_payments_to_loans",
+      "source_schema": "public",
+      "source_table": "loan_payments",
+      "source_columns": [
+        "loan_id"
+      ],
+      "target_schema": "public",
+      "target_table": "loans",
+      "target_columns": [
+        "loan_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link EMI repayments to loan facility"
+    },
+    {
+      "join_name": "employees_to_branches",
+      "source_schema": "public",
+      "source_table": "employees",
+      "source_columns": [
+        "branch_id"
+      ],
+      "target_schema": "public",
+      "target_table": "branches",
+      "target_columns": [
+        "branch_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link bank staff to assigned branch"
+    },
+    {
+      "join_name": "support_tickets_to_customers",
+      "source_schema": "public",
+      "source_table": "support_tickets",
+      "source_columns": [
+        "customer_id"
+      ],
+      "target_schema": "public",
+      "target_table": "customers",
+      "target_columns": [
+        "customer_id"
+      ],
+      "join_type": "INNER",
+      "business_purpose": "Link support tickets to customer"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 package com.nl2sql.metadata.execution;
 
+import com.nl2sql.metadata.config.ConnectionContextHolder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -43,7 +44,14 @@ public class ExecutionController {
                 throw new SecurityException("Invalid internal service token.");
             }
         }
-        return ResponseEntity.ok(executionService.executeApproved(request));
+        if (request.connectionId() != null && !request.connectionId().isBlank()) {
+            ConnectionContextHolder.setConnectionId(request.connectionId());
+        }
+        try {
+            return ResponseEntity.ok(executionService.executeApproved(request));
+        } finally {
+            ConnectionContextHolder.clear();
+        }
     }
 
     @ExceptionHandler(SecurityException.class)

@@ -1,11 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Testing & tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Environment & secrets
 .env
-data/
-*.csv
+.env.*
+!.env.example
+
+# Local artifacts / model weights / caches
+.models/
+hf_cache/
+data/tables/*
+!data/tables/.gitkeep
+frontend/node_modules/
+frontend/dist/
+backups/
 *.dump
 *.log
-__pycache__/
-.venv/
-metadata-service/target/
-target/
+*.csv
+original_files.txt
+original_structure.txt
 github_files.txt
 github_structure.txt
+*.gguf
+*.bin
+*.safetensors
+.DS_Store
+Thumbs.db
+
+# Model files
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+
+# Java / Maven
+target/
+metadata-service/target/

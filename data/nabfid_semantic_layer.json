@@ -1,0 +1,455 @@
+{
+ "rules": [
+  "Join tables on the listed relationships.",
+  "For current records in dim_ tables, filter active_flag = 'Y'."
+ ],
+ "tables": [
+  {
+   "table": "dwh.fact_audittrail",
+   "description": "Audit log of changes",
+   "business_key": [
+    "auditid",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_audittrail_sk"
+  },
+  {
+   "table": "dwh.dim_branch",
+   "description": "Branches",
+   "business_key": [
+    "sol_id"
+   ],
+   "surrogate_key": "dim_branch_sk"
+  },
+  {
+   "table": "dwh.dim_loan",
+   "description": "Loan accounts",
+   "business_key": [
+    "acid"
+   ],
+   "surrogate_key": "dim_loan_account_sk"
+  },
+  {
+   "table": "dwh.lms_c_sbi_mis_response",
+   "description": "SBI MIS responses",
+   "business_key": [
+    "customer_id",
+    "loan_account_number",
+    "token_number"
+   ],
+   "surrogate_key": "lms_c_sbi_mis_response_sk"
+  },
+  {
+   "table": "dwh.dim_interest_code",
+   "description": "Interest rate codes",
+   "business_key": [
+    "entity_id",
+    "entity_type",
+    "start_date",
+    "int_tbl_code_srl_num",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_int_code_sk"
+  },
+  {
+   "table": "dwh.fact_loan_cashflow",
+   "description": "Loan cash flows",
+   "business_key": [
+    "acid",
+    "flow_date",
+    "flow_srl_num"
+   ],
+   "surrogate_key": "fact_loan_cashflow_sk"
+  },
+  {
+   "table": "dwh.dim_product",
+   "description": "Loan products (schemes)",
+   "business_key": [
+    "schm_code",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_product_sk"
+  },
+  {
+   "table": "dwh.fact_all_transactions_details",
+   "description": "All transaction lines",
+   "business_key": [
+    "tran_date",
+    "tran_id",
+    "part_tran_srl_num",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_all_transactions_details_sk"
+  },
+  {
+   "table": "dwh.dim_categories_language",
+   "description": "Category names by language",
+   "business_key": [
+    "categorylangid"
+   ],
+   "surrogate_key": "dim_categories_language_sk"
+  },
+  {
+   "table": "dwh.dim_asset_classification",
+   "description": "Current asset classification (e.g. NPA status)",
+   "business_key": [
+    "b2k_type",
+    "b2k_id",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_asset_classification_sk"
+  },
+  {
+   "table": "dwh.dim_person",
+   "description": "People",
+   "business_key": [
+    "personid"
+   ],
+   "surrogate_key": "dim_person_sk"
+  },
+  {
+   "table": "dwh.fact_loan_demand_transaction",
+   "description": "Loan dues raised (demands)",
+   "business_key": [
+    "acid",
+    "bank_id",
+    "shdl_num",
+    "dmd_flow_id",
+    "dmd_date",
+    "dmd_srl_num"
+   ],
+   "surrogate_key": "fact_loan_demand_transaction_sk"
+  },
+  {
+   "table": "dwh.fact_collateral_insurance",
+   "description": "Insurance on collateral",
+   "business_key": [
+    "limit_b2kid",
+    "secu_srl_num",
+    "insu_srl_num",
+    "secu_linkage_type",
+    "acid",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_collateral_insurance_sk"
+  },
+  {
+   "table": "dwh.dim_collateral",
+   "description": "Collateral (security) items",
+   "business_key": [
+    "acid",
+    "lodge_date",
+    "secu_srl_num",
+    "withdraw_flg"
+   ],
+   "surrogate_key": "dim_collateral_sk"
+  },
+  {
+   "table": "dwh.dim_employee",
+   "description": "Employees",
+   "business_key": [
+    "emp_id"
+   ],
+   "surrogate_key": "dim_employee_sk"
+  },
+  {
+   "table": "dwh.dim_asset_classification_hist",
+   "description": "Past asset classifications",
+   "business_key": [
+    "b2k_type",
+    "b2k_id",
+    "srl_num",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_asset_classification_hist_sk"
+  },
+  {
+   "table": "dwh.dim_gl_sub_heads",
+   "description": "General ledger sub-heads",
+   "business_key": [
+    "sol_id",
+    "gl_sub_head_code",
+    "crncy_code",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_gl_sub_heads_sk"
+  },
+  {
+   "table": "dwh.fact_loan_transactions",
+   "description": "Loan transactions",
+   "business_key": [
+    "tran_date",
+    "tran_id",
+    "part_tran_srl_num",
+    "shdl_num",
+    "flow_id",
+    "acid",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_loan_transactions_sk"
+  },
+  {
+   "table": "dwh.dim_group",
+   "description": "Customer groups",
+   "business_key": [
+    "grpid",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_group_sk"
+  },
+  {
+   "table": "dwh.fact_acct_partitions",
+   "description": "Account transaction partitions",
+   "business_key": [
+    "bank_id",
+    "tran_date",
+    "tran_id",
+    "part_tran_srl_num"
+   ],
+   "surrogate_key": "fact_acct_partitions_sk"
+  },
+  {
+   "table": "dwh.mstr_collateral_security_code",
+   "description": "Security code master",
+   "business_key": [
+    "secu_code",
+    "bank_id"
+   ],
+   "surrogate_key": "mstr_collateral_security_cd_sk"
+  },
+  {
+   "table": "dwh.dim_customer",
+   "description": "Customers",
+   "business_key": [
+    "corp_key",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_customer_sk"
+  },
+  {
+   "table": "dwh.fact_charge_off",
+   "description": "Written-off loans",
+   "business_key": [
+    "acid",
+    "chrge_off_date"
+   ],
+   "surrogate_key": "fact_charge_off_sk"
+  },
+  {
+   "table": "dwh.dim_categories",
+   "description": "Category master",
+   "business_key": [
+    "categoryid"
+   ],
+   "surrogate_key": "dim_categories_sk"
+  },
+  {
+   "table": "dwh.mstr_asset_prov_parm",
+   "description": "Provisioning rules",
+   "business_key": [
+    "srl_num"
+   ],
+   "surrogate_key": "mstr_asset_prov_parm_sk"
+  },
+  {
+   "table": "dwh.fact_eod_balances",
+   "description": "End-of-day loan balances",
+   "business_key": [
+    "acid",
+    "eod_date"
+   ],
+   "surrogate_key": "fact_eod_balances_sk"
+  },
+  {
+   "table": "dwh.dim_users",
+   "description": "System users",
+   "business_key": [
+    "personid"
+   ],
+   "surrogate_key": "dim_users_sk"
+  },
+  {
+   "table": "dwh.fact_collateral_charges",
+   "description": "Charges registered on collateral",
+   "business_key": [
+    "secu_linkage_type",
+    "acid",
+    "limit_b2kid",
+    "secu_srl_num",
+    "cdt_srl_num",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_collateral_charges_sk"
+  },
+  {
+   "table": "dwh.fact_collateral_inspection",
+   "description": "Collateral inspections",
+   "business_key": [
+    "limit_b2kid",
+    "secu_srl_num",
+    "insp_srl_num"
+   ],
+   "surrogate_key": "fact_collateral_inspection_sk"
+  },
+  {
+   "table": "dwh.dim_limit",
+   "description": "Credit limits",
+   "business_key": [
+    "limit_b2kid",
+    "bank_id"
+   ],
+   "surrogate_key": "dim_limit_sk"
+  },
+  {
+   "table": "dwh.fact_adhoc_prov_history",
+   "description": "Manual provision history",
+   "business_key": [
+    "entity_type",
+    "entity_b2kid",
+    "serial_num",
+    "bank_id"
+   ],
+   "surrogate_key": "fact_adhoc_prov_history_sk"
+  }
+ ],
+ "relationships": [
+  {
+   "from_table": "dwh.dim_asset_classification",
+   "to_table": "dwh.dim_customer",
+   "on": "dim_customer_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_asset_classification",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_collateral",
+   "to_table": "dwh.dim_limit",
+   "on": "dim_limit_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_customer",
+   "to_table": "dwh.dim_group",
+   "on": "dim_group_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_gl_sub_heads",
+   "to_table": "dwh.dim_branch",
+   "on": "dim_branch_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_group",
+   "to_table": "dwh.dim_branch",
+   "on": "dim_branch_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_group",
+   "to_table": "dwh.dim_person",
+   "on": "dim_person_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_limit",
+   "to_table": "dwh.dim_customer",
+   "on": "dim_customer_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_loan",
+   "to_table": "dwh.dim_branch",
+   "on": "dim_branch_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_loan",
+   "to_table": "dwh.dim_product",
+   "on": "dim_product_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_loan",
+   "to_table": "dwh.dim_customer",
+   "on": "dim_customer_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.dim_loan",
+   "to_table": "dwh.dim_limit",
+   "on": "dim_limit_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_acct_partitions",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_acct_partitions",
+   "to_table": "dwh.dim_customer",
+   "on": "dim_customer_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_acct_partitions",
+   "to_table": "dwh.dim_branch",
+   "on": "dim_branch_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_charge_off",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_collateral_charges",
+   "to_table": "dwh.dim_collateral",
+   "on": "dim_collateral_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_collateral_inspection",
+   "to_table": "dwh.dim_limit",
+   "on": "dim_limit_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_collateral_inspection",
+   "to_table": "dwh.dim_collateral",
+   "on": "dim_collateral_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_collateral_insurance",
+   "to_table": "dwh.dim_collateral",
+   "on": "dim_collateral_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_eod_balances",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_loan_demand_transaction",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  },
+  {
+   "from_table": "dwh.fact_loan_transactions",
+   "to_table": "dwh.dim_loan",
+   "on": "dim_loan_account_sk",
+   "type": "many-to-one"
+  }
+ ]
+}

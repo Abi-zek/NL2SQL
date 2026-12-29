@@ -1,6 +1,7 @@
 package com.nl2sql.metadata.semantic.persistence;
 
 import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -9,7 +10,7 @@ public class SemanticSchemaInitializer {
 
     private final JdbcTemplate jdbcTemplate;
 
-    public SemanticSchemaInitializer(JdbcTemplate jdbcTemplate) {
+    public SemanticSchemaInitializer(@Qualifier("semanticJdbcTemplate") JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -20,7 +21,7 @@ public class SemanticSchemaInitializer {
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS semantic_table_metadata (
                     id BIGSERIAL PRIMARY KEY,
-                    catalog_table_id BIGINT NOT NULL UNIQUE REFERENCES catalog_tables(id) ON DELETE CASCADE,
+                    catalog_table_id BIGINT NOT NULL UNIQUE,
                     business_name VARCHAR(255) NOT NULL,
                     business_description TEXT NOT NULL,
                     domain VARCHAR(100),
@@ -36,7 +37,7 @@ public class SemanticSchemaInitializer {
         jdbcTemplate.execute("""
                 CREATE TABLE IF NOT EXISTS semantic_column_metadata (
                     id BIGSERIAL PRIMARY KEY,
-                    catalog_column_id BIGINT NOT NULL UNIQUE REFERENCES catalog_columns(id) ON DELETE CASCADE,
+                    catalog_column_id BIGINT NOT NULL UNIQUE,
                     business_name VARCHAR(255) NOT NULL,
                     business_description TEXT NOT NULL,
                     semantic_role VARCHAR(50),
@@ -55,8 +56,8 @@ public class SemanticSchemaInitializer {
                     term_name VARCHAR(255) NOT NULL UNIQUE,
                     definition TEXT NOT NULL,
                     synonyms TEXT[] NOT NULL DEFAULT '{}',
-                    catalog_table_id BIGINT REFERENCES catalog_tables(id) ON DELETE SET NULL,
-                    catalog_column_id BIGINT REFERENCES catalog_columns(id) ON DELETE SET NULL,
+                    catalog_table_id BIGINT,
+                    catalog_column_id BIGINT,
                     approval_status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
                     owner VARCHAR(255) NOT NULL,
                     version INT NOT NULL DEFAULT 1,
@@ -73,7 +74,7 @@ public class SemanticSchemaInitializer {
                     calculation_formula TEXT NOT NULL,
                     unit VARCHAR(50),
                     synonyms TEXT[] NOT NULL DEFAULT '{}',
-                    base_table_id BIGINT NOT NULL REFERENCES catalog_tables(id) ON DELETE CASCADE,
+                    base_table_id BIGINT NOT NULL,
                     approval_status VARCHAR(20) NOT NULL DEFAULT 'DRAFT',
                     owner VARCHAR(255) NOT NULL,
                     version INT NOT NULL DEFAULT 1,
@@ -86,8 +87,8 @@ public class SemanticSchemaInitializer {
                 CREATE TABLE IF NOT EXISTS semantic_approved_joins (
                     id BIGSERIAL PRIMARY KEY,
                     join_name VARCHAR(255) NOT NULL UNIQUE,
-                    source_table_id BIGINT NOT NULL REFERENCES catalog_tables(id) ON DELETE CASCADE,
-                    target_table_id BIGINT NOT NULL REFERENCES catalog_tables(id) ON DELETE CASCADE,
+                    source_table_id BIGINT NOT NULL,
+                    target_table_id BIGINT NOT NULL,
                     source_column_ids BIGINT[] NOT NULL,
                     target_column_ids BIGINT[] NOT NULL,
                     join_type VARCHAR(30) NOT NULL,
@@ -122,8 +123,8 @@ public class SemanticSchemaInitializer {
                     entity_type VARCHAR(30) NOT NULL,
                     entity_id BIGINT NOT NULL,
                     entity_version INT NOT NULL,
-                    catalog_table_id BIGINT REFERENCES catalog_tables(id) ON DELETE CASCADE,
-                    catalog_column_id BIGINT REFERENCES catalog_columns(id) ON DELETE CASCADE,
+                    catalog_table_id BIGINT,
+                    catalog_column_id BIGINT,
                     content_text TEXT NOT NULL,
                     embedding vector(384) NOT NULL,
                     model_name VARCHAR(100) NOT NULL,

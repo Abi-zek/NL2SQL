@@ -1,0 +1,941 @@
+"""Optional spaCy parsing and schema-independent semantic interpretation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import Enum
+from functools import lru_cache
+import re
+from typing import Any
+
+
+class GrammarParserUnavailable(RuntimeError):
+    """Raised when spaCy or the configured English pipeline cannot be loaded."""
+
+
+class SemanticRole(str, Enum):
+    ENTITY = "entity"
+    ATTRIBUTE = "attribute"
+    METRIC = "metric"
+    GROUPING = "grouping"
+    SORTING = "sorting"
+    FILTER = "filter"
+    FILTER_VALUE = "filter_value"
+    RANKING = "ranking"
+    TEMPORAL = "temporal"
+    CANDIDATE = "candidate"
+
+
+class AggregationOperator(str, Enum):
+    COUNT = "COUNT"
+    SUM = "SUM"
+    AVG = "AVG"
+    MAX = "MAX"
+    MIN = "MIN"
+
+
+class PrepositionRole(str, Enum):
+    GROUPING = "grouping"
+    SORTING = "sorting"
+    AGENT = "agent"
+    FILTER = "filter"
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class SemanticPhrase:
+    """A phrase with its source text, normalized text, syntactic head, and spans."""
+
+    text: str
+    normalized: str
+    role: SemanticRole
+    start_token: int
+    end_token: int
+    start_char: int
+    end_char: int
+    head: str
+    clause: str
+
+
+@dataclass(frozen=True)
+class AggregationFact:
+    operation: AggregationOperator
+    target: SemanticPhrase
+    start_char: int
+    end_char: int
+
+
+@dataclass(frozen=True)
+class SortingFact:
+    target: SemanticPhrase
+    direction: str | None
+    direction_explicit: bool
+    start_char: int
+    end_char: int
+
+
+@dataclass(frozen=True)
+class FilterFact:
+    phrase: SemanticPhrase
+    attribute: SemanticPhrase | None
+    value: SemanticPhrase | None
+    operator: str | None
+
+
+@dataclass(frozen=True)
+class RankingFact:
+    phrase: SemanticPhrase
+    direction: str | None
+    limit: int | None
+    target: SemanticPhrase | None
+
+
+@dataclass(frozen=True)
+class PrepositionFact:
+    preposition: str
+    phrase: SemanticPhrase
+    role: PrepositionRole
+    head: str
+    start_char: int
+    end_char: int
+
+
+@dataclass(frozen=True)
+class GrammarFacts:
+    noun_phrases: tuple[SemanticPhrase, ...]
+    business_entities: tuple[SemanticPhrase, ...]
+    attributes: tuple[SemanticPhrase, ...]
+    metrics: tuple[SemanticPhrase, ...]
+    aggregations: tuple[AggregationFact, ...]
+    grouping: tuple[SemanticPhrase, ...]
+    sorting: tuple[SortingFact, ...]
+    filters: tuple[FilterFact, ...]
+    ranking: tuple[RankingFact, ...]
+    temporal: tuple[SemanticPhrase, ...]
+    candidates: tuple[SemanticPhrase, ...]
+    prepositions: tuple[PrepositionFact, ...]
+
+
+_REQUEST_VERBS = {
+    "show", "display", "list", "get", "find", "fetch",
+    "provide", "give", "retrieve",
+}
+_ENTITY_ACTION_VERBS = _REQUEST_VERBS | {"rank"}
+_AGGREGATION_CUES = {
+    "number": AggregationOperator.COUNT,
+    "count": AggregationOperator.COUNT,
+    "sum": AggregationOperator.SUM,
+    "total": AggregationOperator.SUM,
+    "totals": AggregationOperator.SUM,
+    "average": AggregationOperator.AVG,
+    "avg": AggregationOperator.AVG,
+    "mean": AggregationOperator.AVG,
+    "maximum": AggregationOperator.MAX,
+    "max": AggregationOperator.MAX,
+    "minimum": AggregationOperator.MIN,
+    "min": AggregationOperator.MIN,
+}
+_RANKING_DIRECTIONS = {
+    "highest": "desc",
+    "lowest": "asc",
+    "top": "desc",
+    "bottom": "asc",
+}
+_DIRECTIONS = {
+    "asc": "asc",
+    "ascending": "asc",
+    "desc": "desc",
+    "descending": "desc",
+}
+_COMPARATORS = {
+    ("greater", "than"): ">",
+    ("more", "than"): ">",
+    ("at", "least"): ">=",
+    ("less", "than"): "<",
+    ("above",): ">",
+    ("over",): ">",
+    ("below",): "<",
+    ("under",): "<",
+}
+_PHRASE_OMIT = {
+    "a", "an", "the", "each", "every", "all", "their", "his", "her", "its",
+    "of", "by", "for", "with", "and",
+}
+_TIME_WORDS = {
+    "day", "daily", "week", "weekly", "month", "monthly", "quarter",
+    "quarterly", "year", "yearly", "annually", "today", "yesterday",
+    "tomorrow", "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+}
+
+
+def is_metric_word(word: str, metric_keywords: tuple[str, ...]) -> bool:
+    words = word.lower().replace("_", " ").split()
+    if not words:
+        return False
+    normalized = words[-1]
+    return any(
+        normalized == keyword.lower() or normalized == f"{keyword.lower()}s"
+        for keyword in metric_keywords
+    )
+
+
+@lru_cache(maxsize=1)
+def _english_pipeline() -> Any:
+    try:
+        import spacy
+    except ImportError as exc:
+        raise GrammarParserUnavailable(
+            "spaCy is not installed; install the optional grammar-nlu dependencies."
+        ) from exc
+
+    try:
+        nlp = spacy.load("en_core_web_sm", disable=["ner"])
+        from spacy.symbols import ORTH
+
+        nlp.tokenizer.add_special_case("id", [{ORTH: "id"}])
+    except (ImportError, OSError, ValueError) as exc:
+        raise GrammarParserUnavailable(
+            "The compatible en_core_web_sm pipeline is not installed or could not be loaded."
+        ) from exc
+
+    required = {"tagger", "parser", "lemmatizer"}
+    missing = required.difference(nlp.pipe_names)
+    if missing:
+        raise GrammarParserUnavailable(
+            "The installed English pipeline lacks required components: "
+            + ", ".join(sorted(missing))
+        )
+    return nlp
+
+
+@lru_cache(maxsize=256)
+def parse_english(text: str) -> Any:
+    """Return a cached dependency parse from the optional English pipeline."""
+    return _english_pipeline()(text)
+
+
+def interpret_grammar(doc: Any, metric_keywords: tuple[str, ...]) -> GrammarFacts:
+    """Derive typed, schema-independent semantic candidates from one dependency parse."""
+    chunks = list(doc.noun_chunks)
+    chunk_by_token: dict[int, Any] = {}
+    for chunk in chunks:
+        for token in chunk:
+            chunk_by_token[token.i] = chunk
+
+    def make_phrase(tokens: list[Any], role: SemanticRole, head: Any | None = None) -> SemanticPhrase | None:
+        selected = [
+            token for token in tokens
+            if not token.is_punct
+            and token.pos_ != "DET"
+            and (role == SemanticRole.FILTER_VALUE or token.pos_ != "NUM")
+            and token.lower_ not in _PHRASE_OMIT
+            and not (token.pos_ == "VERB" and token.tag_ == "VBN")
+        ]
+        if not selected:
+            return None
+        root = head or next((token for token in selected if token.dep_ == "ROOT"), selected[-1])
+        text = " ".join(token.text for token in selected)
+        normalized = " ".join((token.lemma_ or token.lower_).lower() for token in selected)
+        sent_root = selected[0].sent.root
+        return SemanticPhrase(
+            text=text,
+            normalized=normalized,
+            role=role,
+            start_token=min(token.i for token in selected),
+            end_token=max(token.i for token in selected) + 1,
+            start_char=min(token.idx for token in selected),
+            end_char=max(token.idx + len(token) for token in selected),
+            head=(root.lemma_ or root.lower_).lower(),
+            clause=(sent_root.lemma_ or sent_root.lower_).lower(),
+        )
+
+    def phrase_for(token: Any, role: SemanticRole) -> SemanticPhrase | None:
+        chunk = chunk_by_token.get(token.i)
+        if chunk is not None and token.dep_ == "conj":
+            conjunct_tokens = [
+                item for item in token.subtree
+                if chunk.start <= item.i < chunk.end
+            ]
+            return make_phrase(conjunct_tokens, role, token)
+        return make_phrase(
+            list(chunk) if chunk is not None else [token],
+            role,
+            chunk.root if chunk is not None else token,
+        )
+
+    def add_phrase(target: list[SemanticPhrase], phrase: SemanticPhrase | None) -> None:
+        if phrase is not None and not any(
+            item.normalized == phrase.normalized and item.role == phrase.role
+            for item in target
+        ):
+            target.append(phrase)
+
+    def target_tokens(preposition: Any) -> list[Any]:
+        targets = [
+            child
+            for child in preposition.children
+            if child.dep_ in {"pobj", "obj", "dobj"}
+        ]
+        return [
+            token
+            for target in targets
+            for token in (target, *target.conjuncts)
+        ]
+
+    def operation_for(token: Any) -> AggregationOperator | None:
+        return _AGGREGATION_CUES.get((token.lemma_ or token.lower_).lower())
+
+    def is_identifier_phrase(token: Any) -> bool:
+        chunk = chunk_by_token.get(token.i)
+        root = chunk.root if chunk is not None else token
+        return (root.lemma_ or root.lower_).lower() in {"name", "id", "code"}
+
+    def is_measure_related(token: Any) -> bool:
+        lemma = (token.lemma_ or token.lower_).lower()
+        if lemma in _AGGREGATION_CUES or is_metric_word(lemma, metric_keywords):
+            return True
+        token_chunk = chunk_by_token.get(token.i)
+        for cue in doc:
+            if operation_for(cue) is None:
+                continue
+            cue_chunk = chunk_by_token.get(cue.i)
+            if token_chunk is not None and cue_chunk is token_chunk:
+                return True
+            for child in cue.children:
+                if child.lower_ == "of" and any(
+                    token is target or token in target.subtree
+                    for target in target_tokens(child)
+                ):
+                    return True
+        return False
+
+    noun_phrases: list[SemanticPhrase] = []
+    entities: list[SemanticPhrase] = []
+    attributes: list[SemanticPhrase] = []
+    metrics: list[SemanticPhrase] = []
+    aggregations: list[AggregationFact] = []
+    grouping: list[SemanticPhrase] = []
+    sorting: list[SortingFact] = []
+    filters: list[FilterFact] = []
+    ranking: list[RankingFact] = []
+    temporal: list[SemanticPhrase] = []
+    prepositions: list[PrepositionFact] = []
+
+    for chunk in chunks:
+        phrase = make_phrase(list(chunk), SemanticRole.CANDIDATE, chunk.root)
+        add_phrase(noun_phrases, phrase)
+
+    for token in doc:
+        if token.dep_ not in {"prep", "agent"}:
+            continue
+        prep = token.lower_
+        head = token.head
+        head_lemma = (head.lemma_ or head.lower_).lower()
+        ranking_context = any(
+            previous.lower_ in {"top", "first", "rank", "ranked"}
+            for previous in doc[token.sent.start:token.i]
+        )
+        if head_lemma in {"group", "grouped"} or prep == "per":
+            role = PrepositionRole.GROUPING
+        elif head_lemma in {"sort", "order", "rank"}:
+            role = PrepositionRole.SORTING
+        elif (
+            prep == "by"
+            and head.pos_ == "VERB"
+            and (head.tag_ == "VBN" or token.dep_ == "agent")
+        ):
+            role = PrepositionRole.AGENT
+        elif prep == "by" and ranking_context:
+            role = (
+                PrepositionRole.OTHER
+                if any(
+                    is_measure_related(target)
+                    for target in target_tokens(token)
+                )
+                else PrepositionRole.SORTING
+            )
+        elif prep == "by" and any(
+            target.i + 1 < len(doc)
+            and doc[target.i + 1].lower_ in _DIRECTIONS
+            for target in target_tokens(token)
+        ):
+            role = PrepositionRole.SORTING
+        elif (
+            prep == "by"
+            and head.pos_ in {"NOUN", "PROPN"}
+            and is_measure_related(head)
+        ):
+            role = PrepositionRole.GROUPING
+        elif prep == "with" and any(
+            is_identifier_phrase(target) for target in target_tokens(token)
+        ):
+            role = PrepositionRole.OTHER
+        elif prep in {"with", "having", "where"}:
+            role = PrepositionRole.FILTER
+        else:
+            role = PrepositionRole.OTHER
+
+        for target in target_tokens(token):
+            phrase = phrase_for(target, {
+                PrepositionRole.GROUPING: SemanticRole.GROUPING,
+                PrepositionRole.SORTING: SemanticRole.SORTING,
+                PrepositionRole.FILTER: SemanticRole.FILTER,
+                PrepositionRole.AGENT: SemanticRole.ENTITY,
+                PrepositionRole.OTHER: SemanticRole.CANDIDATE,
+            }[role])
+            if phrase is not None:
+                prepositions.append(
+                    PrepositionFact(
+                        preposition=prep,
+                        phrase=phrase,
+                        role=role,
+                        head=head_lemma,
+                        start_char=token.idx,
+                        end_char=token.idx + len(token),
+                    )
+                )
+                if role == PrepositionRole.GROUPING:
+                    add_phrase(grouping, phrase)
+                    direction_index = phrase.end_token
+                    if (
+                        direction_index < len(doc)
+                        and doc[direction_index].lower_ in _DIRECTIONS
+                    ):
+                        sort_target = replace(phrase, role=SemanticRole.SORTING)
+                        sorting.append(
+                            SortingFact(
+                                target=sort_target,
+                                direction=_DIRECTIONS[doc[direction_index].lower_],
+                                direction_explicit=True,
+                                start_char=token.idx,
+                                end_char=doc[direction_index].idx + len(doc[direction_index]),
+                            )
+                        )
+                elif role == PrepositionRole.FILTER:
+                    for value_token in target.subtree:
+                        if (
+                            value_token.pos_ == "ADJ"
+                            and value_token.dep_ in {"amod", "acomp"}
+                            and value_token.lower_ not in {
+                                "greater", "less", "more", "higher", "lower", "equal",
+                            }
+                        ):
+                            value_phrase = make_phrase(
+                                [value_token],
+                                SemanticRole.FILTER_VALUE,
+                                value_token,
+                            )
+                            noun_tokens = [
+                                item
+                                for item in target.subtree
+                                if item.pos_ in {"NOUN", "PROPN"}
+                                and item.i != value_token.i
+                                and item.dep_ not in {"punct"}
+                            ]
+                            attribute_phrase = make_phrase(
+                                noun_tokens,
+                                SemanticRole.ATTRIBUTE,
+                                target,
+                            )
+                            if value_phrase is not None:
+                                filters.append(
+                                    FilterFact(
+                                        phrase=value_phrase,
+                                        attribute=attribute_phrase,
+                                        value=value_phrase,
+                                        operator="=",
+                                    )
+                                )
+                elif role == PrepositionRole.AGENT:
+                    add_phrase(entities, phrase)
+
+    aggregation_token_ids = {
+        token.i for token in doc if operation_for(token) is not None
+    }
+
+    for fact in prepositions:
+        if fact.preposition == "of" and (
+            fact.head in _AGGREGATION_CUES
+            or fact.head in {"name", "id", "code"}
+            or is_metric_word(fact.head, metric_keywords)
+        ):
+            add_phrase(entities, replace(fact.phrase, role=SemanticRole.ENTITY))
+    def expand_participial_aggregation_target(
+        target: SemanticPhrase,
+    ) -> SemanticPhrase:
+        """Include participial modifiers and their complements in aggregate targets."""
+        target_head = next(
+            (
+                token
+                for token in doc
+                if token.i == target.start_token
+            ),
+            None,
+        )
+        if target_head is None:
+            return target
+
+        participles = [
+            child
+            for child in target_head.children
+            if child.pos_ == "VERB"
+            and child.tag_ == "VBN"
+            and child.lemma_.lower() not in _REQUEST_VERBS
+        ]
+        if not participles:
+            return target
+
+        included = [
+            token
+            for token in doc
+            if target.start_token <= token.i < target.end_token
+        ]
+
+        for participle in participles:
+            included.append(participle)
+
+            for child in participle.children:
+                if child.dep_ in {"prep", "agent"}:
+                    included.append(child)
+                    included.extend(list(child.subtree))
+
+        expanded = make_phrase(
+            sorted({token.i: token for token in included}.values(), key=lambda t: t.i),
+            SemanticRole.CANDIDATE,
+            target_head,
+        )
+        return expanded or target
+    def aggregation_target(cue: Any) -> SemanticPhrase | None:
+        of_phrase = next(
+            (
+                child
+                for child in cue.children
+                if child.lower_ == "of" and child.dep_ in {"prep", "agent"}
+            ),
+            None,
+        )
+        if of_phrase is not None:
+            targets = target_tokens(of_phrase)
+            if targets:
+                return phrase_for(targets[0], SemanticRole.CANDIDATE)
+
+        dependent_targets = [
+            child
+            for child in cue.children
+            if child.pos_ in {"NOUN", "PROPN"}
+            and child.dep_ in {"compound", "nmod", "dobj", "obj", "attr"}
+        ]
+        if dependent_targets:
+            target = dependent_targets[0]
+            return phrase_for(target, SemanticRole.CANDIDATE)
+
+        if (
+            cue.head.pos_ in {"NOUN", "PROPN"}
+            and cue.dep_ in {"amod", "compound", "nmod", "attr"}
+        ):
+            target = phrase_for(cue.head, SemanticRole.CANDIDATE)
+            if target is not None and target.head not in _AGGREGATION_CUES:
+                return target
+
+        chunk = chunk_by_token.get(cue.i)
+        if chunk is not None:
+            remaining = [
+                token for token in chunk
+                if token.i != cue.i and token.i not in aggregation_token_ids
+            ]
+            phrase = make_phrase(remaining, SemanticRole.CANDIDATE, chunk.root)
+            if phrase is not None:
+                return phrase
+        return None
+
+    for cue in doc:
+        operation = operation_for(cue)
+        if operation is None:
+            continue
+        if (
+            cue.lemma_.lower() == "total"
+            and (cue.head.lemma_ or cue.head.lower_).lower()
+            in {"number", "count"}
+        ):
+            continue
+        of_child = next((child for child in cue.children if child.lower_ == "of"), None)
+        target = aggregation_target(cue)
+        if target is None:
+            continue
+        if all(word in _AGGREGATION_CUES for word in target.normalized.split()):
+            continue
+        start = min(cue.idx, target.start_char)
+        end = max(cue.idx + len(cue), target.end_char)
+        existing = next(
+            (
+                item for item in aggregations
+                if item.target.normalized == target.normalized
+                or (
+                    item.start_char < end
+                    and start < item.end_char
+                    and item.target.start_char < target.end_char
+                    and target.start_char < item.target.end_char
+                )
+            ),
+            None,
+        )
+        if existing is None:
+            aggregations.append(AggregationFact(operation, target, start, end))
+        elif (
+            operation == AggregationOperator.COUNT
+            and existing.operation == AggregationOperator.SUM
+            and (
+                cue.lemma_.lower() in {"number", "count"}
+                or cue.lower_ in {"number", "count"}
+            )
+            and existing.target.normalized == target.normalized
+        ):
+            aggregations[aggregations.index(existing)] = AggregationFact(
+                operation,
+                target,
+                start,
+                end,
+            )
+        if operation == AggregationOperator.COUNT:
+            add_phrase(
+                entities,
+                make_phrase(
+                    [
+                        token
+                        for token in doc
+                        if target.start_token <= token.i < target.end_token
+                    ],
+                    SemanticRole.ENTITY,
+                ),
+            )
+        elif of_child is not None:
+            of_targets = target_tokens(of_child)
+            if of_targets:
+                add_phrase(entities, phrase_for(of_targets[0], SemanticRole.ENTITY))
+
+    prep_by_target: dict[int, list[PrepositionFact]] = {}
+    for fact in prepositions:
+        for token_index in range(fact.phrase.start_token, fact.phrase.end_token):
+            prep_by_target.setdefault(token_index, []).append(fact)
+
+    for chunk in chunks:
+        root = chunk.root
+        phrase = phrase_for(root, SemanticRole.ENTITY)
+        if phrase is None:
+            continue
+        lemma = (root.lemma_ or root.lower_).lower()
+        governor = root.head
+        if governor.dep_ in {"prep", "agent"}:
+            governor = governor.head
+        governor_lemma = (governor.lemma_ or governor.lower_).lower()
+        root_preps = prep_by_target.get(root.i, [])
+
+        is_attribute = lemma in {"name", "id", "code"}
+        is_metric = is_metric_word(lemma, metric_keywords)
+        is_aggregation_head = lemma in _AGGREGATION_CUES
+        is_predicate_attribute = (
+            root.dep_ in {"nsubj", "nsubjpass"}
+            and (root.head.lemma_ or root.head.lower_).lower() == "be"
+        )
+        has_nominal_modifier = any(
+            child.dep_ in {"compound", "nmod"}
+            and child.pos_ in {"NOUN", "PROPN"}
+            for child in root.children
+        )
+        is_output_attribute = is_attribute or (
+            root.dep_ in {"dobj", "obj", "conj"}
+            and governor_lemma in _REQUEST_VERBS
+            and has_nominal_modifier
+            and not is_metric
+            and not is_aggregation_head
+        )
+        is_group_or_sort_target = any(
+            fact.role in {PrepositionRole.GROUPING, PrepositionRole.SORTING}
+            for fact in root_preps
+        )
+        is_filter_attribute = any(fact.role == PrepositionRole.FILTER for fact in root_preps)
+
+        if is_metric and not is_group_or_sort_target and not is_filter_attribute:
+            add_phrase(metrics, phrase_for(root, SemanticRole.METRIC))
+        if (
+            not is_output_attribute
+            and not is_metric
+            and not is_aggregation_head
+            and not is_predicate_attribute
+            and not is_group_or_sort_target
+        ):
+            if root.dep_ in {"nsubj", "nsubjpass"} or (
+                root.dep_ in {"dobj", "obj"}
+                and governor_lemma in _ENTITY_ACTION_VERBS
+            ):
+                add_phrase(entities, phrase)
+            if any(
+                item.target.normalized == phrase.normalized
+                for item in aggregations
+            ):
+                add_phrase(entities, phrase)
+
+        if is_output_attribute and not is_group_or_sort_target and not is_filter_attribute:
+            add_phrase(attributes, phrase_for(root, SemanticRole.ATTRIBUTE))
+
+        if (
+            (is_output_attribute or is_metric or is_aggregation_head)
+            and not is_group_or_sort_target
+            and not is_filter_attribute
+        ):
+            for owner in root.children:
+                if owner.dep_ in {"compound", "nmod", "poss"} and owner.pos_ in {"NOUN", "PROPN"}:
+                    add_phrase(
+                        entities,
+                        make_phrase([owner], SemanticRole.ENTITY, owner),
+                    )
+
+    for each in doc:
+        if each.lower_ != "each":
+            continue
+        is_for_each = (
+            each.i > 0 and doc[each.i - 1].lower_ == "for"
+        ) or (
+            each.head.head.lower_ == "for"
+            and each.head.pos_ in {"NOUN", "PROPN"}
+        )
+        if not is_for_each:
+            continue
+        target = each.head
+        phrase = phrase_for(target, SemanticRole.ENTITY)
+        add_phrase(entities, phrase)
+        target_phrase = phrase_for(target, SemanticRole.GROUPING)
+        measure_context_supports_grouping = (
+            bool(aggregations)
+            and target.sent == each.sent
+            and target.i > each.i
+        )
+        if target_phrase is not None and measure_context_supports_grouping:
+            add_phrase(
+                grouping,
+                target_phrase,
+            )
+
+    for token in doc:
+        word = (token.lemma_ or token.lower_).lower()
+        if token.lower_ not in _TIME_WORDS and word not in _TIME_WORDS:
+            continue
+        temporal_start = token.i
+        if token.i >= 1 and doc[token.i - 1].like_num:
+            temporal_start = token.i - 1
+            if temporal_start >= 1 and doc[temporal_start - 1].lower_ in {
+                "last", "past", "previous", "this", "next",
+            }:
+                temporal_start -= 1
+        elif token.i >= 1 and doc[token.i - 1].lower_ in {
+            "last", "past", "previous", "this", "next",
+        }:
+            temporal_start = token.i - 1
+        temporal_tokens = list(doc[temporal_start : token.i + 1])
+        add_phrase(temporal, make_phrase(temporal_tokens, SemanticRole.TEMPORAL, token))
+
+    date_range_patterns = (
+        r"\b(?:between|from)\s+\d{4}-\d{2}-\d{2}"
+        r"\s+(?:and|to)\s+\d{4}-\d{2}-\d{2}\b",
+        r"\b(?:between|from)\s+\d{1,2}\s+[A-Za-z]+\s+\d{4}"
+        r"\s+(?:and|to)\s+\d{1,2}\s+[A-Za-z]+\s+\d{4}\b",
+        r"\b(?:from|between)\s+(?:january|february|march|april|may|june|july|august|"
+        r"september|october|november|december)\s+\d{4}"
+        r"\s+(?:to|and)\s+(?:january|february|march|april|may|june|july|august|"
+        r"september|october|november|december)\s+\d{4}\b",
+    )
+    for pattern in date_range_patterns:
+        for match in re.finditer(pattern, doc.text, re.IGNORECASE):
+            temporal_tokens = [
+                token for token in doc
+                if match.start() <= token.idx < match.end()
+            ]
+            add_phrase(
+                temporal,
+                make_phrase(temporal_tokens, SemanticRole.TEMPORAL),
+            )
+
+    for fact in prepositions:
+        if fact.role == PrepositionRole.SORTING:
+            direction = None
+            explicit = False
+            next_index = fact.phrase.end_token
+            if next_index < len(doc):
+                direction = _DIRECTIONS.get(doc[next_index].lower_)
+                explicit = direction is not None
+            sorting.append(
+                SortingFact(
+                    target=SemanticPhrase(
+                        **{**fact.phrase.__dict__, "role": SemanticRole.SORTING}
+                    ),
+                    direction=direction,
+                    direction_explicit=explicit,
+                    start_char=fact.start_char,
+                    end_char=fact.phrase.end_char,
+                )
+            )
+
+    for token in doc:
+        lemma = token.lower_
+        normalized_lemma = (token.lemma_ or token.lower_).lower()
+        ranking_word = lemma if lemma in _RANKING_DIRECTIONS else normalized_lemma
+        if ranking_word not in _RANKING_DIRECTIONS and normalized_lemma not in {
+            "top", "bottom", "first", "last", "rank",
+        }:
+            continue
+        limit = None
+        if token.i + 1 < len(doc) and doc[token.i + 1].like_num:
+            try:
+                limit = int(doc[token.i + 1].text)
+            except ValueError:
+                limit = None
+        target_token = next(
+            (
+                item for item in doc
+                if item.i > token.i and chunk_by_token.get(item.i) is not None
+                and (item.lemma_ or item.lower_).lower() not in _AGGREGATION_CUES
+            ),
+            None,
+        )
+        target = phrase_for(target_token, SemanticRole.RANKING) if target_token is not None else None
+        direction = _RANKING_DIRECTIONS.get(ranking_word)
+        phrase = make_phrase([token], SemanticRole.RANKING, token)
+        if phrase is None:
+            continue
+        ranking.append(RankingFact(phrase, direction, limit, target))
+        if lemma in {"highest", "lowest"} and direction is not None and target is not None:
+            sorting.append(
+                SortingFact(
+                    target=target,
+                    direction=direction,
+                    direction_explicit=True,
+                    start_char=token.idx,
+                    end_char=target.end_char,
+                )
+            )
+
+    for token in doc:
+        if token.lemma_.lower() == "be":
+            subjects = [child for child in token.children if child.dep_ in {"nsubj", "nsubjpass"}]
+            values = [child for child in token.children if child.dep_ in {"attr", "acomp", "oprd"}]
+            for subject in subjects:
+                for value in values:
+                    attribute = phrase_for(subject, SemanticRole.ATTRIBUTE)
+                    filter_value = phrase_for(value, SemanticRole.FILTER_VALUE)
+                    if attribute is not None and filter_value is not None:
+                        text_phrase = make_phrase([subject, token, value], SemanticRole.FILTER, subject)
+                        if text_phrase is not None:
+                            filters.append(FilterFact(text_phrase, attribute, filter_value, "="))
+
+        if token.lemma_.lower() != "equal":
+            continue
+        attribute_token = token.head
+        if attribute_token.pos_ not in {"NOUN", "PROPN"}:
+            continue
+        for prep in token.children:
+            if prep.lower_ != "to" or prep.dep_ != "prep":
+                continue
+            for value in prep.children:
+                if value.dep_ not in {"pobj", "obj"}:
+                    continue
+                attribute = phrase_for(attribute_token, SemanticRole.ATTRIBUTE)
+                filter_value = phrase_for(value, SemanticRole.FILTER_VALUE)
+                if attribute is None or filter_value is None:
+                    continue
+                text_phrase = make_phrase([*list(attribute_token.subtree), token, prep, *list(value.subtree)], SemanticRole.FILTER, attribute_token)
+                if text_phrase is not None:
+                    filters.append(FilterFact(text_phrase, attribute, filter_value, "="))
+
+    for token in doc:
+        if not token.like_num:
+            continue
+        comparator = None
+        comparator_start = token.i
+        for width in (2, 1):
+            if token.i < width:
+                continue
+            words = tuple(doc[index].lower_ for index in range(token.i - width, token.i))
+            if words in _COMPARATORS:
+                comparator = _COMPARATORS[words]
+                comparator_start = token.i - width
+                break
+        if comparator is None:
+            continue
+        ancestor_attributes = [
+            ancestor
+            for ancestor in token.ancestors
+            if ancestor.i < comparator_start
+            and ancestor.pos_ in {"NOUN", "PROPN", "VERB"}
+            and ancestor.dep_ not in {"ROOT", "aux", "auxpass"}
+        ]
+
+        if ancestor_attributes:
+            attribute_head = ancestor_attributes[0]
+            attribute_tokens = [
+                item
+                for item in attribute_head.subtree
+                if item.i < comparator_start
+                and item.pos_ in {"NOUN", "PROPN", "ADJ", "VERB"}
+            ]
+            attribute = make_phrase(
+                attribute_tokens or [attribute_head],
+                SemanticRole.ATTRIBUTE,
+                attribute_head,
+            )
+        else:
+            preceding_chunks = [
+                chunk for chunk in chunks
+                if chunk.end <= comparator_start
+            ]
+            if not preceding_chunks:
+                continue
+
+            attribute_chunk = max(preceding_chunks, key=lambda chunk: chunk.end)
+            attribute_head = attribute_chunk.root
+            attribute_tokens = list(attribute_chunk)
+            attribute = make_phrase(
+                list(attribute_chunk),
+                SemanticRole.ATTRIBUTE,
+                attribute_chunk.root,
+            )
+        value = make_phrase([token], SemanticRole.FILTER_VALUE, token)
+        if attribute is None or value is None:
+            continue
+        phrase = make_phrase(
+            [
+                *attribute_tokens,
+                *list(doc[comparator_start:token.i]),
+                token,
+            ],
+            SemanticRole.FILTER,
+            attribute_head,
+        )
+        if phrase is not None:
+            filters.append(FilterFact(phrase, attribute, value, comparator))
+
+    candidates: list[SemanticPhrase] = []
+    for phrase in [
+        *entities,
+        *attributes,
+        *metrics,
+        *grouping,
+        *(item.target for item in aggregations),
+        *(item.attribute for item in filters if item.attribute is not None),
+    ]:
+        add_phrase(candidates, phrase)
+
+    return GrammarFacts(
+        noun_phrases=tuple(noun_phrases),
+        business_entities=tuple(entities),
+        attributes=tuple(attributes),
+        metrics=tuple(metrics),
+        aggregations=tuple(aggregations),
+        grouping=tuple(grouping),
+        sorting=tuple(sorting),
+        filters=tuple(filters),
+        ranking=tuple(ranking),
+        temporal=tuple(temporal),
+        candidates=tuple(candidates),
+        prepositions=tuple(prepositions),
+    )
