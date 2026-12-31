@@ -4,7 +4,7 @@
   synchronized startup configuration for Java (:8080) and Python (:8000) services.
 #>
 param(
-    [string]$EnvFile = "D:\KPMG\NL2SQL\NL2SQL\.env"
+    [string]$EnvFile = (Join-Path (Split-Path $PSScriptRoot -Parent) ".env")
 )
 
 if (-not (Test-Path $EnvFile)) {

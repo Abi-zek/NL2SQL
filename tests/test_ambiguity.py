@@ -102,3 +102,106 @@ def test_optional_llm_ambiguity_check_flags_missing_timeframe() -> None:
     assert len(issues) == 1
     assert issues[0].term == "recent"
     assert questions[0].options == ["Last 7 days", "Last 30 days", "Current quarter"]
+
+
+def test_skips_column_tie_when_covered_by_linked_table_column() -> None:
+    catalog = make_sample_catalog()
+    linking = SchemaLinkingResult(
+        intent=IntentType.RETRIEVAL,
+        linked_candidates=[
+            LinkedCandidate(
+                entity_text="loans",
+                object_type="table",
+                schema_name="public",
+                table_name="loans",
+                confidence=0.88,
+            ),
+            LinkedCandidate(
+                entity_text="loan amount",
+                object_type="column",
+                schema_name="public",
+                table_name="loans",
+                column_name="loan_amount",
+                confidence=0.99,
+            ),
+            LinkedCandidate(
+                entity_text="amount",
+                object_type="column",
+                schema_name="public",
+                table_name="card_transactions",
+                column_name="amount",
+                confidence=0.86,
+            ),
+            LinkedCandidate(
+                entity_text="amount",
+                object_type="column",
+                schema_name="public",
+                table_name="transactions",
+                column_name="amount",
+                confidence=0.86,
+            ),
+        ],
+        overall_confidence=0.91,
+    )
+    retrieved = RetrievedContext(connection_id=catalog.connection_id, metadata_version="v1.0")
+    detector = AmbiguityDetector()
+
+    issues, questions = detector.detect(
+        "Show me customers who have taken loans and their loan amounts",
+        catalog,
+        linking,
+        retrieved,
+    )
+    assert issues == []
+    assert questions == []
+
+
+def test_skips_shared_id_join_key_tie() -> None:
+    catalog = make_sample_catalog()
+    linking = SchemaLinkingResult(
+        intent=IntentType.RETRIEVAL,
+        linked_candidates=[
+            LinkedCandidate(
+                entity_text="loans",
+                object_type="table",
+                schema_name="public",
+                table_name="loans",
+                confidence=0.88,
+            ),
+            LinkedCandidate(
+                entity_text="customers",
+                object_type="table",
+                schema_name="public",
+                table_name="customers",
+                confidence=0.88,
+            ),
+            LinkedCandidate(
+                entity_text="customer id",
+                object_type="column",
+                schema_name="public",
+                table_name="loans",
+                column_name="customer_id",
+                confidence=0.95,
+            ),
+            LinkedCandidate(
+                entity_text="customer id",
+                object_type="column",
+                schema_name="public",
+                table_name="customers",
+                column_name="customer_id",
+                confidence=0.95,
+            ),
+        ],
+        overall_confidence=0.90,
+    )
+    retrieved = RetrievedContext(connection_id=catalog.connection_id, metadata_version="v1.0")
+    detector = AmbiguityDetector()
+
+    issues, questions = detector.detect(
+        "Show each loan with its customer ID",
+        catalog,
+        linking,
+        retrieved,
+    )
+    assert issues == []
+    assert questions == []

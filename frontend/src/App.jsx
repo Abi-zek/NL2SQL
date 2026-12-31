@@ -21,6 +21,9 @@ export default function App() {
   const [historySection, setHistorySection] = useState("history");
   const [historySearch, setHistorySearch] = useState("");
 
+  const [userId, setUserId] = useState("alice");
+  const [role, setRole] = useState("analyst");
+
   const [connections, setConnections] = useState([]);
   const [connectionId, setConnectionId] = useState("conn-bankcorp");
   const [catalogInfo, setCatalogInfo] = useState(null);
@@ -159,7 +162,7 @@ export default function App() {
     setError("");
     setBusy(true);
     try {
-      const session = await api.developmentLogin("alice");
+      const session = await api.developmentLogin(userId.trim());
       sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
       setAuth(session);
     } catch (err) {
@@ -828,9 +831,30 @@ export default function App() {
             <div className="card">
               <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
                 <h2 style={{ margin: 0 }}>SQL Preview & Validation</h2>
-                <span className={`badge ${queryResult.status === "sql_ready" ? "badge-ok" : "badge-err"}`}>
-                  {queryResult.status} · {queryResult.dialect}
-                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  {queryResult.cache_hit && (
+                    <span
+                      className="badge badge-info"
+                      title={
+                        queryResult.cache_hit_type === "semantic" && queryResult.cache_similarity != null
+                          ? `Served from semantic query cache (cosine similarity ${(queryResult.cache_similarity * 100).toFixed(1)}%)`
+                          : "Served from exact query cache"
+                      }
+                    >
+                      Cache Hit ·{" "}
+                      {queryResult.cache_hit_type === "semantic"
+                        ? `Semantic${
+                            queryResult.cache_similarity != null
+                              ? ` (${(queryResult.cache_similarity * 100).toFixed(1)}%)`
+                              : ""
+                          }`
+                        : "Exact"}
+                    </span>
+                  )}
+                  <span className={`badge ${queryResult.status === "sql_ready" ? "badge-ok" : "badge-err"}`}>
+                    {queryResult.status} · {queryResult.dialect}
+                  </span>
+                </div>
               </div>
 
               {queryResult.sql && <pre className="sql-pre">{queryResult.sql}</pre>}

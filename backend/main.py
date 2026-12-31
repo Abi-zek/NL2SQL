@@ -20,6 +20,11 @@ from pydantic import BaseModel, Field
 from starlette.responses import RedirectResponse
 
 from nl2sql.approval import ApprovalError, ApprovalService, VerifiedExecutionEnvelope
+from nl2sql.cache import (
+    InMemoryQueryCacheStore,
+    PostgresQueryCacheStore,
+    QueryCacheService,
+)
 from nl2sql.clients import MetadataServiceClient
 from nl2sql.config import NL2SQLSettings
 from nl2sql.contracts.pipeline import (
@@ -143,6 +148,9 @@ class SubmitQueryResponse(BaseModel):
     clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
     validation_issues: list[ValidationIssue] = Field(default_factory=list)
     error_message: str | None = None
+    cache_hit: bool = False
+    cache_hit_type: str | None = None
+    cache_similarity: float | None = None
 
 
 class ApproveResponse(BaseModel):
@@ -253,6 +261,7 @@ def create_app(
     approval_service: ApprovalService | None = None,
     audit_logger: AuditLogger | None = None,
     feedback_store: Any | None = None,
+    query_cache: QueryCacheService | None = None,
     catalog_provider: Callable[[str], MetadataCatalog] | None = None,
     executor_fn: Callable[[VerifiedExecutionEnvelope], dict[str, Any]] | None = None,
     jwt_secret: str = "dev-only-jwt-secret-override-via-env-32bytes!",
@@ -465,6 +474,31 @@ def create_app(
         return saved[0], saved[1], saved[2]
 
     _cached_pipeline: NL2SQLPipeline | None = pipeline
+    _cached_embedder: Any | None = None
+
+    def get_embedder():
+        nonlocal _cached_embedder
+        if _cached_embedder is None:
+            _cached_embedder = create_embedding_provider(cfg)
+        return _cached_embedder
+
+    if query_cache is not None:
+        cache_service: QueryCacheService = query_cache
+    else:
+        cache_store = (
+            PostgresQueryCacheStore(cfg.app_db_dsn, dimensions=cfg.embedding_dimensions)
+            if cfg.app_db_dsn.strip()
+            else InMemoryQueryCacheStore()
+        )
+        cache_service = QueryCacheService(
+            store=cache_store,
+            embedder_provider=get_embedder if cfg.query_cache_semantic_enabled else None,
+            enabled=cfg.query_cache_enabled,
+            semantic_enabled=cfg.query_cache_semantic_enabled,
+            semantic_threshold=cfg.query_cache_semantic_threshold,
+            ttl_seconds=cfg.query_cache_ttl_seconds,
+            prompt_version=cfg.query_cache_prompt_version,
+        )
 
     def get_pipeline() -> NL2SQLPipeline:
         nonlocal _cached_pipeline
@@ -1385,6 +1419,96 @@ def create_app(
 
         raw_catalog = load_catalog(req.connection_id)
         catalog = rbac.filter_catalog(user, raw_catalog)
+
+        # Layer 1 NL->SQL cache lookup (exact normalized + strict semantic).
+        # Every hit still undergoes independent validation and fresh QueryVersion registration.
+        model_id = cfg.resolved_runtime_model_id()
+        cache_result = None
+        if cache_service.enabled:
+            try:
+                cache_result = cache_service.lookup(
+                    question=req.question,
+                    connection_id=req.connection_id,
+                    metadata_version=catalog.metadata_version,
+                    dialect=catalog.dialect,
+                    user=user,
+                    rbac_engine=rbac,
+                    clarifications=req.clarifications,
+                    few_shot_examples=req.few_shot_examples,
+                    skip_ambiguity_check=req.skip_ambiguity_check,
+                    model_id=model_id,
+                )
+            except Exception:
+                cache_result = None
+
+        if cache_result is not None:
+            cached = cache_result.entry
+            val = validator.validate(
+                cached.sql,
+                raw_catalog,
+                cached.parameters,
+                user=user,
+            )
+            if val.is_allowed:
+                qv = approvals.register_query_version(
+                    user=user,
+                    connection_id=req.connection_id,
+                    metadata_version=catalog.metadata_version,
+                    dialect=catalog.dialect,
+                    sql=cached.sql,
+                    parameters=cached.parameters,
+                    max_rows=val.effective_max_rows,
+                    question=req.question,
+                    explanation=cached.explanation.model_dump() if cached.explanation else None,
+                )
+                audit.log(
+                    AuditEventType.CACHE_HIT,
+                    user_id=user.user_id,
+                    session_id=user.session_id,
+                    connection_id=req.connection_id,
+                    query_version_id=qv.query_version_id,
+                    details={
+                        "hit_type": cache_result.hit_type.value,
+                        "similarity": cache_result.similarity,
+                        "cache_key": cached.cache_key,
+                    },
+                )
+                audit.log(
+                    AuditEventType.VALIDATE,
+                    user_id=user.user_id,
+                    session_id=user.session_id,
+                    connection_id=req.connection_id,
+                    query_version_id=qv.query_version_id,
+                    outcome="OK",
+                    details={"issues": [i.code for i in val.issues], "cache_hit": True},
+                )
+                record_query_history(
+                    user=user,
+                    req=req,
+                    status_value=PipelineStatus.SQL_READY.value,
+                    metadata_version=catalog.metadata_version,
+                    query_version_id=qv.query_version_id,
+                    sql_text=qv.sql,
+                    parameters=qv.parameters,
+                    explanation=cached.explanation,
+                )
+                return SubmitQueryResponse(
+                    status=PipelineStatus.SQL_READY.value,
+                    dialect=catalog.dialect,
+                    connection_id=req.connection_id,
+                    metadata_version=catalog.metadata_version,
+                    query_version_id=qv.query_version_id,
+                    sql=qv.sql,
+                    parameters=qv.parameters,
+                    sql_sha256=qv.sql_sha256,
+                    max_rows=qv.max_rows,
+                    explanation=cached.explanation,
+                    validation_issues=val.issues,
+                    cache_hit=True,
+                    cache_hit_type=cache_result.hit_type.value,
+                    cache_similarity=cache_result.similarity,
+                )
+
         table_id_map: dict[str, int] = {}
         if catalog_provider is None:
             try:
@@ -1540,6 +1664,27 @@ def create_app(
             question=req.question,
             explanation=resp.generated_sql.explanation.model_dump(),
         )
+        if cache_service.enabled:
+            try:
+                cache_service.store(
+                    question=req.question,
+                    connection_id=req.connection_id,
+                    metadata_version=catalog.metadata_version,
+                    dialect=catalog.dialect,
+                    sql=qv.sql,
+                    parameters=qv.parameters,
+                    explanation=resp.generated_sql.explanation,
+                    referenced_tables=resp.generated_sql.referenced_tables,
+                    referenced_columns=resp.generated_sql.referenced_columns,
+                    user=user,
+                    rbac_engine=rbac,
+                    clarifications=req.clarifications,
+                    few_shot_examples=req.few_shot_examples,
+                    skip_ambiguity_check=req.skip_ambiguity_check,
+                    model_id=model_id,
+                )
+            except Exception:
+                pass
         record_query_history(
             user=user,
             req=req,
@@ -1906,6 +2051,16 @@ def create_app(
             expected_behavior=req.expected_behavior.strip(),
         )
         saved = feedback.create(rec)
+        if cache_service.enabled:
+            try:
+                cache_service.invalidate_for_feedback(
+                    connection_id=qv.connection_id,
+                    sql_text=qv.sql,
+                    dialect=qv.dialect,
+                    reason=f"Flagged via feedback {saved.feedback_id} ({saved.category.value})",
+                )
+            except Exception:
+                pass
         audit.log(
             AuditEventType.FLAG_SQL,
             user_id=user.user_id,
@@ -1994,7 +2149,11 @@ app = create_app(
             "alice": {
                 "roles": ["analyst", "admin"],
                 "mfa_verified": True,
-            }
+            },
+            "admin_1": {
+                "roles": ["admin"],
+                "mfa_verified": True,
+            },
         }
     ),
 )

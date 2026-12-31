@@ -176,6 +176,40 @@ CREATE TABLE IF NOT EXISTS few_shot_examples (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Layer 1 NL->SQL query cache (exact normalized + optional pgvector semantic lookup).
+-- Stores validated parameterized SQL templates only; never approvals, tokens, or user/session bindings.
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS query_cache (
+    cache_key CHAR(64) PRIMARY KEY,
+    scope_hash CHAR(64) NOT NULL,
+    connection_id VARCHAR(128) NOT NULL,
+    metadata_version VARCHAR(128) NOT NULL,
+    dialect VARCHAR(32) NOT NULL,
+    question_raw TEXT NOT NULL,
+    question_norm TEXT NOT NULL,
+    sql_text TEXT NOT NULL,
+    canonical_sql TEXT NOT NULL DEFAULT '',
+    parameters_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    explanation_json JSONB,
+    referenced_tables TEXT[] NOT NULL DEFAULT '{}',
+    referenced_columns TEXT[] NOT NULL DEFAULT '{}',
+    embedding vector(384),
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    invalidated BOOLEAN NOT NULL DEFAULT FALSE,
+    invalidation_reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_query_cache_scope_active
+    ON query_cache (scope_hash, expires_at DESC)
+    WHERE invalidated = FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_query_cache_conn_canonical
+    ON query_cache (connection_id, canonical_sql)
+    WHERE invalidated = FALSE;
+
 -- Reference atomic single-use consumption SQL executed by ApprovalService:
 -- UPDATE approvals
 -- SET state = 'CONSUMED', used_at = NOW()

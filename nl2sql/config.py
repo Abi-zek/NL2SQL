@@ -173,6 +173,13 @@ class NL2SQLSettings(BaseSettings):
     max_execution_subquery_depth: int = Field(default=3, ge=1, le=10)
     execution_timeout_ms: int = Field(default=15000, ge=1000, le=120000)
 
+    # Layer 1 NL->SQL query cache controls
+    query_cache_enabled: bool = True
+    query_cache_semantic_enabled: bool = True
+    query_cache_semantic_threshold: float = Field(default=0.95, ge=0.5, le=1.0)
+    query_cache_ttl_seconds: int = Field(default=86400, ge=60, le=2592000)
+    query_cache_prompt_version: str = "v1"
+
     def active_profile(self) -> ModelProfile:
         """Return the active ModelProfile metadata."""
         return MODEL_PROFILES[self.model_profile]

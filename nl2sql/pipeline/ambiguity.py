@@ -123,7 +123,37 @@ class AmbiguityDetector:
                 if top_target.count(".") >= 2 and second_target.count(".") >= 2:
                     top_tbl = ".".join(top_target.split(".")[:2]).lower()
                     sec_tbl = ".".join(second_target.split(".")[:2]).lower()
-                    if linked_table_conf.get(top_tbl, 0.0) >= 0.70 and linked_table_conf.get(sec_tbl, 0.0) < 0.50:
+                    top_col = top_target.split(".")[-1].lower()
+                    sec_col = second_target.split(".")[-1].lower()
+                    top_tbl_conf = linked_table_conf.get(top_tbl, 0.0)
+                    sec_tbl_conf = linked_table_conf.get(sec_tbl, 0.0)
+
+                    # One candidate belongs to a strongly linked table and the other does not.
+                    if top_tbl_conf >= 0.70 and sec_tbl_conf < 0.50:
+                        continue
+
+                    # Neither candidate's table is linked, but a more specific column on a linked
+                    # table already covers this term (e.g. 'loans.loan_amount' covers 'amount').
+                    if top_tbl_conf < 0.50 and sec_tbl_conf < 0.50:
+                        term_tokens = set(term_key.replace("_", " ").split())
+                        covered_by_linked_col = False
+                        for cand in linking_result.linked_candidates:
+                            if cand.object_type != "column" or not cand.column_name:
+                                continue
+                            ctbl = f"{cand.schema_name}.{cand.table_name}".lower()
+                            if linked_table_conf.get(ctbl, 0.0) < 0.70:
+                                continue
+                            cand_tokens = set(cand.column_name.lower().replace("_", " ").split())
+                            cand_tokens.update(cand.entity_text.lower().replace("_", " ").split())
+                            if term_tokens and term_tokens.issubset(cand_tokens):
+                                covered_by_linked_col = True
+                                break
+                        if covered_by_linked_col:
+                            continue
+
+                    # Shared identifier/join key columns (e.g. loans.customer_id vs customers.customer_id)
+                    # are not business ambiguities when tables share the key via FK relationships.
+                    if top_col == sec_col and top_col.endswith("_id"):
                         continue
                 issue_id = f"amb_multi_{term_key.replace(' ', '_')}"
                 qid = f"clarify_{issue_id}"

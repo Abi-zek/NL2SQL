@@ -27,6 +27,7 @@ def _redact(value: Any) -> Any:
 class AuditEventType(str, Enum):
     AUTH = "AUTH"
     QUERY_SUBMIT = "QUERY_SUBMIT"
+    CACHE_HIT = "CACHE_HIT"
     CLARIFY = "CLARIFY"
     SQL_GEN = "SQL_GEN"
     VALIDATE = "VALIDATE"

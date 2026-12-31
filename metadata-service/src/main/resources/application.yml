@@ -4,6 +4,8 @@ server:
 spring:
   application:
     name: metadata-service
+  config:
+    import: optional:file:../.env[.properties],optional:file:.env[.properties]
   datasource:
     url: ${METADATA_DB_URL:jdbc:postgresql://localhost:5432/bankcorp_catalog}
     username: ${METADATA_DB_USERNAME:postgres}

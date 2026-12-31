@@ -210,3 +210,57 @@ def test_fraud_customers_query_promotes_bridge_table_cards() -> None:
         and "cards.customer_id" in " ".join(jp.join_conditions).lower()
         for jp in result.kg_context.verified_join_paths
     )
+
+
+def test_simple_business_language_loan_query_has_no_false_clarification() -> None:
+    import json
+    from pathlib import Path
+    from nl2sql.contracts.pipeline import RetrievedContext
+    from nl2sql.contracts.upstream import ColumnMetadata, MetadataCatalog, TableMetadata
+    from nl2sql.pipeline.ambiguity import AmbiguityDetector
+
+    spec = json.loads(Path("data/bankcorp_semantic_spec.json").read_text(encoding="utf-8"))
+    tables = [
+        TableMetadata(
+            schema_name=t["schema_name"],
+            table_name=t["table_name"],
+            description=t["business_description"],
+            synonyms=t.get("synonyms", []),
+            columns=[
+                ColumnMetadata(
+                    name=c["column_name"],
+                    data_type="text",
+                    description=c["business_description"],
+                    synonyms=c.get("synonyms", []),
+                    sample_values=c.get("sample_values", []),
+                )
+                for c in t["columns"]
+            ],
+        )
+        for t in spec["tables"]
+    ]
+    catalog = MetadataCatalog(
+        connection_id="conn-bankcorp",
+        database_name="bankcorp",
+        metadata_version="1.0",
+        dialect="postgresql",
+        tables=tables,
+        foreign_keys=[],
+    )
+    question = (
+        "Show me the names of customers who have taken loans, along with their loan amounts, "
+        "interest rates, loan statuses, and the branches responsible for those loans."
+    )
+    linker = HybridSchemaLinker()
+    linking = linker.link(question, catalog)
+    assert linking.unresolved_terms == []
+
+    detector = AmbiguityDetector()
+    issues, questions = detector.detect(
+        question,
+        catalog,
+        linking,
+        RetrievedContext(connection_id=catalog.connection_id, metadata_version="1.0"),
+    )
+    assert issues == []
+    assert questions == []

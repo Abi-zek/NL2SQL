@@ -57,6 +57,7 @@ textarea { min-height: 78px; resize: vertical; font-family: inherit; }
   font-size: 11px; font-weight: 600; background: var(--surface-alt); border: 1px solid var(--border);
 }
 .badge-ok { color: var(--ok); border-color: rgba(16,185,129,0.4); }
+.badge-info { color: #60a5fa; border-color: rgba(59,130,246,0.45); background: rgba(59,130,246,0.1); }
 .badge-warn { color: var(--warn); border-color: rgba(245,158,11,0.4); }
 .badge-err { color: var(--err); border-color: rgba(239,68,68,0.4); }
 
